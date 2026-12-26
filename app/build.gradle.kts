@@ -1,6 +1,5 @@
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.jetbrains.kotlin.android)
     alias(libs.plugins.jetbrains.kotlin.plugin.compose)
     id("kotlin-parcelize")
 }
@@ -33,18 +32,18 @@ android {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
     }
-    kotlinOptions {
-        jvmTarget = "11"
-
-        freeCompilerArgs +=
-            arrayListOf(
-                "-Xopt-in=kotlin.ExperimentalUnsignedTypes",
-                "-Xopt-in=kotlin.ExperimentalStdlibApi",
-                "-Xopt-in=androidx.compose.material3.ExperimentalMaterial3Api",
-            )
-    }
     buildFeatures { compose = true }
     packaging { resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" } }
+}
+
+kotlin {
+    compilerOptions {
+        optIn.addAll(
+            "kotlin.ExperimentalUnsignedTypes",
+            "kotlin.ExperimentalStdlibApi",
+            "androidx.compose.material3.ExperimentalMaterial3Api",
+        )
+    }
 }
 
 dependencies {

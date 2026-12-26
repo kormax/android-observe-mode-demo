@@ -1,9 +1,7 @@
 package com.kormax.observemodedemo
 
-import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
-import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
@@ -412,24 +410,6 @@ fun SystemBroadcastReceiver(systemAction: String, onSystemEvent: (intent: Intent
         onDispose { context.unregisterReceiver(broadcast) }
     }
 }
-
-@Composable
-fun EnforceScreenOrientation(orientation: Int) {
-    val context = LocalContext.current
-    DisposableEffect(Unit) {
-        val activity = context.findActivity() ?: return@DisposableEffect onDispose {}
-        val originalOrientation = activity.requestedOrientation
-        activity.requestedOrientation = orientation
-        onDispose { activity.requestedOrientation = originalOrientation }
-    }
-}
-
-fun Context.findActivity(): Activity? =
-    when (this) {
-        is Activity -> this
-        is ContextWrapper -> baseContext.findActivity()
-        else -> null
-    }
 
 fun mapDeltaToTimeText(microseconds: Long) =
     when {

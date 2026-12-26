@@ -3,7 +3,6 @@ package com.kormax.observemodedemo
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Intent
-import android.content.pm.ActivityInfo
 import android.nfc.NfcAdapter
 import android.nfc.NfcAdapter.FLAG_LISTEN_KEEP
 import android.nfc.NfcAdapter.FLAG_READER_DISABLE
@@ -102,7 +101,6 @@ class MainActivity : ComponentActivity() {
         val appContext = this
 
         setContent {
-            EnforceScreenOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT)
             val snackbarHostState = remember { SnackbarHostState() }
             val scope = rememberCoroutineScope()
 

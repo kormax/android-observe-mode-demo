@@ -82,6 +82,7 @@ import com.kormax.observemodedemo.device.buildDeviceReport
 import com.kormax.observemodedemo.device.findDefaultWalletInfo
 import com.kormax.observemodedemo.device.findSecureElementInfo
 import com.kormax.observemodedemo.nfc.PollingLoopEventSorter
+import com.kormax.observemodedemo.nfc.frame.PollingFrameNameRegistry
 import com.kormax.observemodedemo.settings.AppSettings
 import com.kormax.observemodedemo.ui.SettingsScreen
 import com.kormax.observemodedemo.ui.rememberDefaultWalletInfo
@@ -117,6 +118,7 @@ class MainActivity : ComponentActivity() {
     private var appliedDiscoveryTechnologies: DiscoveryTechnologies? = null
     private val nfcInfoStore by lazy { NfcInfoStore.getInstance(this) }
     private val component by lazy { ComponentName(this, ObserveModeHostApduService::class.java) }
+    private val pollingFrameNameRegistry by lazy { PollingFrameNameRegistry.load(resources) }
     private val sampleThreshold = 64
     private val exportFileTimestampFormatter = DateTimeFormatter.ofPattern("yyyyMMddHHmmss")
 
@@ -182,7 +184,11 @@ class MainActivity : ComponentActivity() {
                 scope.launch {
                     val payloadResult =
                         withContext(Dispatchers.Default) {
-                            runCatching { buildPollingExportPayload(appContext, eventsSnapshot) }
+                            runCatching {
+                                context(pollingFrameNameRegistry) {
+                                    buildPollingExportPayload(appContext, eventsSnapshot)
+                                }
+                            }
                         }
                     val payload = payloadResult.getOrNull()
                     if (payload == null) {
@@ -511,11 +517,20 @@ class MainActivity : ComponentActivity() {
                                 ) {
                                     when (currentMode) {
                                         DisplayMode.LOOP ->
-                                            items(currentLoop) { PollingLoopItem(loop = it) }
+                                            items(currentLoop) {
+                                                context(pollingFrameNameRegistry) {
+                                                    PollingLoopItem(loop = it)
+                                                }
+                                            }
 
                                         DisplayMode.HISTORY ->
                                             items(loopEvents) {
-                                                PollingEventItem(event = it, display = "timestamp")
+                                                context(pollingFrameNameRegistry) {
+                                                    PollingEventItem(
+                                                        event = it,
+                                                        display = "timestamp",
+                                                    )
+                                                }
                                             }
                                     }
                                 }
@@ -839,6 +854,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+context(registry: PollingFrameNameRegistry)
 @Composable
 fun PollingLoopItem(loop: Loop) {
     return Column(
@@ -879,6 +895,7 @@ fun PollingLoopItem(loop: Loop) {
     }
 }
 
+context(registry: PollingFrameNameRegistry)
 @Composable
 fun PollingEventItem(event: PollingLoopEvent, display: String = "delta") {
     val (typeName, color) = mapPollingFrameTypeToNameAndColor(event.type)

@@ -38,6 +38,12 @@ class AppSettings(context: Context) {
             } ?: DisplayMode.LOOP,
         )
 
+    private var scanTimeoutState by
+        mutableStateOf(
+            ScanTimeout.entries.find { it.name == preferences.getString(SCAN_TIMEOUT, null) }
+                ?: ScanTimeout.SECONDS_10,
+        )
+
     /** Combination of `NfcAdapter.FLAG_LISTEN_NFC_PASSIVE_*` flags. */
     var listenTechnologies: Int
         get() = listenTechnologiesState
@@ -74,12 +80,20 @@ class AppSettings(context: Context) {
             preferences.edit { putString(DEFAULT_DISPLAY_MODE, value.name) }
         }
 
+    var scanTimeout: ScanTimeout
+        get() = scanTimeoutState
+        set(value) {
+            scanTimeoutState = value
+            preferences.edit { putString(SCAN_TIMEOUT, value.name) }
+        }
+
     private companion object {
         const val LISTEN_TECHNOLOGIES = "listen_technologies"
         const val BARCODE_POLLING = "barcode_polling"
         const val DISCOVERY_TECHNOLOGIES_APPLY = "discovery_technologies_apply"
         const val OBSERVE_MODE_ON_START = "observe_mode_on_start"
         const val DEFAULT_DISPLAY_MODE = "default_display_mode"
+        const val SCAN_TIMEOUT = "scan_timeout"
 
         val DEFAULT_LISTEN_TECHNOLOGIES =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
@@ -109,3 +123,4 @@ fun AppSettings.toJson(): JSONObject =
         )
         .put("barcodePolling", barcodePolling)
         .put("discoveryTechnologiesApply", discoveryTechnologiesApply.name.lowercase())
+        .put("scanTimeout", scanTimeout.name.lowercase())

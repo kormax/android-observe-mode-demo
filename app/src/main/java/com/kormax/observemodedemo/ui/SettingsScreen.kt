@@ -92,6 +92,7 @@ import com.kormax.observemodedemo.device.apiLevelLabel
 import com.kormax.observemodedemo.device.findCardEmulationInfo
 import com.kormax.observemodedemo.device.findDefaultWalletInfo
 import com.kormax.observemodedemo.settings.DiscoveryTechnologiesApply
+import com.kormax.observemodedemo.settings.ScanTimeout
 import com.kormax.observemodedemo.ui.theme.Warning
 import com.kormax.observemodedemo.ui.theme.tintedContainerColors
 import kotlinx.coroutines.Dispatchers
@@ -138,6 +139,8 @@ fun SettingsScreen(
     onObserveModeOnStartChange: (Boolean) -> Unit,
     defaultDisplayMode: DisplayMode,
     onDefaultDisplayModeChange: (DisplayMode) -> Unit,
+    scanTimeout: ScanTimeout,
+    onScanTimeoutChange: (ScanTimeout) -> Unit,
     walletInfo: DefaultWalletInfo?,
     nfcInfo: NfcInfo,
     onOpenDefaultApps: () -> Unit,
@@ -199,6 +202,21 @@ fun SettingsScreen(
                     )
                 }
             }
+            SectionTitle(stringResource(R.string.scan_history_title))
+            SectionDescription(R.string.settings_scan_timeout_description)
+            Spacer(Modifier.height(8.dp))
+            SettingsGroup {
+                item { shapes ->
+                    DropdownItem(
+                        title = stringResource(R.string.settings_scan_timeout),
+                        options = ScanTimeout.entries,
+                        label = ScanTimeout::label,
+                        selected = scanTimeout,
+                        onSelect = onScanTimeoutChange,
+                        shapes = shapes,
+                    )
+                }
+            }
             SectionTitle(stringResource(R.string.settings_section_observe_mode))
             SettingsGroup {
                 item { shapes ->
@@ -216,7 +234,10 @@ fun SettingsScreen(
                 }
             }
             SectionTitle(stringResource(R.string.settings_section_discovery))
-            DiscoveryTechnologiesHeader()
+            SectionDescription(
+                R.string.settings_discovery_header,
+                R.string.settings_discovery_header_frames,
+            )
             Spacer(Modifier.height(8.dp))
             SettingsGroup {
                 item { shapes ->
@@ -485,16 +506,12 @@ fun rememberDefaultWalletInfo(): DefaultWalletInfo? {
 }
 
 @Composable
-private fun DiscoveryTechnologiesHeader() {
+private fun SectionDescription(@StringRes vararg texts: Int) {
     Column(
         verticalArrangement = Arrangement.spacedBy(4.dp),
         modifier = Modifier.padding(horizontal = 16.dp),
     ) {
-        for (text in
-            listOf(
-                R.string.settings_discovery_header,
-                R.string.settings_discovery_header_frames,
-            )) {
+        for (text in texts) {
             Text(
                 text = stringResource(text),
                 style = MaterialTheme.typography.bodySmall,
@@ -664,7 +681,7 @@ private fun WarningItem(shapes: ListItemShapes, content: @Composable ColumnScope
 }
 
 @Composable
-private fun SectionTitle(text: String, modifier: Modifier = Modifier) {
+internal fun SectionTitle(text: String, modifier: Modifier = Modifier) {
     Text(
         text = text,
         style = MaterialTheme.typography.titleSmall,

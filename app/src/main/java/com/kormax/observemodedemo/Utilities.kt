@@ -18,9 +18,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.core.content.pm.PackageInfoCompat
+import com.kormax.observemodedemo.device.findNfcModuleInfo
+import com.kormax.observemodedemo.device.toJson
 import com.kormax.observemodedemo.nfc.NfcEvent
 import com.kormax.observemodedemo.nfc.frame.PollingFrameNameRegistry
 import com.kormax.observemodedemo.nfc.frame.PollingLoopFrame
+import com.kormax.observemodedemo.scan.Scan
+import com.kormax.observemodedemo.scan.buildScanInfo
+import com.kormax.observemodedemo.settings.AppSettings
+import com.kormax.observemodedemo.settings.toJson
+import com.kormax.observemodedemo.util.orJsonNull
 import java.time.Instant
 import java.time.Instant.now
 import kotlin.math.ceil
@@ -84,7 +91,32 @@ class PollingLoopEvent(
         val ON = PollingFrame.POLLING_LOOP_TYPE_ON
         val OFF = PollingFrame.POLLING_LOOP_TYPE_OFF
         val UNKNOWN = PollingFrame.POLLING_LOOP_TYPE_UNKNOWN
+
+        fun fromJson(json: JSONObject) =
+            PollingLoopEvent(
+                timestamp = json.getLong("timestamp"),
+                type =
+                    when (json.getString("type")) {
+                        "A" -> A
+                        "B" -> B
+                        "F" -> F
+                        "V" -> V
+                        "O" -> ON
+                        "X" -> OFF
+                        else -> UNKNOWN
+                    },
+                data = json.getString("data").hexToByteArray(),
+                vendorSpecificGain = json.getInt("vendorSpecificGain"),
+                delta = json.getLong("delta"),
+                at = json.getLong("arrivalTimestamp") * 1_000,
+            )
     }
+
+    override val isFieldEvent: Boolean
+        get() = type == ON || type == OFF
+
+    override val isReaderActivity: Boolean
+        get() = !isFieldEvent
 
     /** Empty for field activity events. */
     context(registry: PollingFrameNameRegistry)
@@ -340,6 +372,43 @@ fun <T> Array<T>.equalTo(other: Array<T>, comparator: (T, T) -> Boolean): Boolea
     return true
 }
 
+private const val LOOP_SAMPLE_SIZE = 64
+private const val MAX_LOOP_SAMPLES = 50
+
+/** Returns the polling loop that repeats at the end of [events], or an empty list. */
+fun findPollingLoop(events: List<NfcEvent>): List<Loop> {
+    val sample =
+        events
+            .asReversed()
+            .asSequence()
+            .filterIsInstance<PollingLoopEvent>()
+            .take(LOOP_SAMPLE_SIZE)
+            .toList()
+            .reversed()
+            .toTypedArray()
+
+    // Find a sequence that repeats at least two times back-to-back
+    val unalignedLoop =
+        largestRepeatingSequence(
+            sample,
+            { it1, it2 -> it1.type == it2.type && it1.data.contentEquals(it2.data) },
+        )
+    // Attempt to align polling loop sequence based on general assumptions about polling loops
+    val loop = alignPollingLoop(unalignedLoop)
+    return if (loop.isEmpty()) emptyList() else mapPollingEventsToLoopActivity(loop)
+}
+
+/** Returns the last polling loop that repeats anywhere in [events], or an empty list. */
+fun findLastPollingLoop(events: List<NfcEvent>): List<Loop> {
+    val loopEvents = events.filterIsInstance<PollingLoopEvent>()
+    return (loopEvents.size downTo 1 step LOOP_SAMPLE_SIZE / 2)
+        .take(MAX_LOOP_SAMPLES)
+        .firstNotNullOfOrNull { end ->
+            findPollingLoop(loopEvents.subList(0, end)).takeIf { it.isNotEmpty() }
+        }
+        .orEmpty()
+}
+
 fun mapPollingEventsToLoopActivity(events: Array<PollingLoopEvent>): List<Loop> {
     val result = mutableListOf<Loop>()
 
@@ -391,7 +460,8 @@ fun splitIntoFieldSessions(events: List<NfcEvent>): List<List<NfcEvent>> {
 context(registry: PollingFrameNameRegistry)
 fun buildPollingExportPayload(
     context: Context,
-    events: List<NfcEvent>,
+    scan: Scan,
+    settings: AppSettings,
     exportInstant: Instant = Instant.now(),
 ): String {
     val packageInfo =
@@ -418,6 +488,8 @@ fun buildPollingExportPayload(
             put("sdkInt", Build.VERSION.SDK_INT)
             put("release", Build.VERSION.RELEASE)
             put("codename", Build.VERSION.CODENAME)
+            put("build", Build.DISPLAY)
+            put("nfcModule", findNfcModuleInfo(context)?.toJson().orJsonNull())
         }
 
     val payload =
@@ -425,7 +497,13 @@ fun buildPollingExportPayload(
             put("exportTime", exportInstant.toString())
             put("deviceInfo", deviceInfo)
             put("softwareInfo", softwareInfo)
-            put("events", JSONArray(events.map { it.toJson() }))
+            put("settings", settings.toJson())
+            put("startTime", scan.startTime.toString())
+            put("title", scan.title.orJsonNull())
+            put("isBackground", scan.isBackground)
+            put("summary", buildScanInfo(scan).toSummaryJson())
+            // ScanInfo.fromJson stops reading at the events, so they have to be last.
+            put("events", JSONArray(scan.events.map { it.toJson() }))
         }
 
     return payload.toString(2)

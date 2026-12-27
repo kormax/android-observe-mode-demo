@@ -3,6 +3,7 @@ package com.kormax.observemodedemo.nfc
 import android.nfc.cardemulation.CardEmulation
 import android.os.SystemClock
 import com.kormax.observemodedemo.nfc.frame.PollingFrameNameRegistry
+import org.json.JSONException
 import org.json.JSONObject
 
 /** Event reported by [CardEmulation.NfcEventCallback]. */
@@ -29,6 +30,15 @@ class CardEmulationEvent(
         data class InternalErrorReported(val errorType: Int) : Type
     }
 
+    override val isFieldEvent: Boolean
+        get() = type is Type.RemoteFieldChanged
+
+    override val isReaderActivity: Boolean
+        get() =
+            type is Type.AidConflictOccurred ||
+                type is Type.AidNotRouted ||
+                type is Type.OffHostAidSelected
+
     override fun withDelta(delta: Long) = CardEmulationEvent(type, at, delta)
 
     context(registry: PollingFrameNameRegistry)
@@ -52,5 +62,31 @@ class CardEmulationEvent(
             is Type.InternalErrorReported ->
                 json.put("eventType", "InternalErrorReported").put("errorType", type.errorType)
         }
+    }
+
+    companion object {
+        fun fromJson(json: JSONObject) =
+            CardEmulationEvent(
+                type =
+                    when (val eventType = json.getString("eventType")) {
+                        "ObserveModeStateChanged" ->
+                            Type.ObserveModeStateChanged(json.getBoolean("isEnabled"))
+                        "RemoteFieldChanged" ->
+                            Type.RemoteFieldChanged(json.getBoolean("isDetected"))
+                        "NfcStateChanged" -> Type.NfcStateChanged(json.getInt("state"))
+                        "AidConflictOccurred" -> Type.AidConflictOccurred(json.getString("aid"))
+                        "AidNotRouted" -> Type.AidNotRouted(json.getString("aid"))
+                        "OffHostAidSelected" ->
+                            Type.OffHostAidSelected(
+                                json.getString("aid"),
+                                json.getString("offHostSecureElement"),
+                            )
+                        "InternalErrorReported" ->
+                            Type.InternalErrorReported(json.getInt("errorType"))
+                        else -> throw JSONException("Unknown event type $eventType")
+                    },
+                at = json.getLong("arrivalTimestamp") * 1_000,
+                delta = json.getLong("delta"),
+            )
     }
 }

@@ -19,14 +19,20 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.annotation.StringRes
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -36,23 +42,30 @@ import com.kormax.observemodedemo.device.findDefaultWalletInfo
 import com.kormax.observemodedemo.device.findSecureElementInfo
 import com.kormax.observemodedemo.nfc.CardEmulationEvent
 import com.kormax.observemodedemo.nfc.CardEmulationEvent.Type
-import com.kormax.observemodedemo.nfc.PollingLoopEventSorter
 import com.kormax.observemodedemo.nfc.frame.PollingFrameNameRegistry
+import com.kormax.observemodedemo.scan.Scan
+import com.kormax.observemodedemo.scan.ScanRecorder
+import com.kormax.observemodedemo.scan.ScanStore
+import com.kormax.observemodedemo.scan.buildScanInfo
 import com.kormax.observemodedemo.settings.AppSettings
 import com.kormax.observemodedemo.ui.ObserverScreen
+import com.kormax.observemodedemo.ui.ScanHistoryScreen
+import com.kormax.observemodedemo.ui.ScanScreen
 import com.kormax.observemodedemo.ui.SettingsScreen
 import com.kormax.observemodedemo.ui.rememberDefaultWalletInfo
 import com.kormax.observemodedemo.ui.theme.ObserveModeDemoTheme
 import com.kormax.observemodedemo.util.createJsonFileChooser
+import com.kormax.observemodedemo.util.writeSharedFile
 import java.io.IOException
-import java.time.LocalDateTime
+import java.time.Instant
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -70,21 +83,30 @@ class MainActivity : ComponentActivity() {
     private var registeredNfcEventCardEmulation: CardEmulation? = null
     private val nfcConfigurationMutex = Mutex()
     private val observeModeRetryDuration = 1.seconds
+    private val maxSaveDelay = 10.seconds
+    private val saveInterval = 1.minutes
     private val aids = listOf("A0C0FFEEC0FFEE")
     private val settings by lazy { AppSettings(applicationContext) }
     private var appliedDiscoveryTechnologies: DiscoveryTechnologies? = null
     private val nfcInfoStore by lazy { NfcInfoStore.getInstance(this) }
     private val component by lazy { ComponentName(this, ObserveModeHostApduService::class.java) }
     private val pollingFrameNameRegistry by lazy { PollingFrameNameRegistry.load(resources) }
-    private val sampleThreshold = 64
-    private val loopEventSorter = PollingLoopEventSorter()
-    private val exportFileTimestampFormatter = DateTimeFormatter.ofPattern("yyyyMMddHHmmss")
+    private val scanRecorder = ScanRecorder()
+    private val scanStore by lazy {
+        ScanStore(applicationContext, pollingFrameNameRegistry, settings)
+    }
+    private val exportFileTimestampFormatter = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS")
 
     private data class DiscoveryTechnologies(val poll: Int, val listen: Int)
 
-    private enum class ExportShareMode {
-        TEXT,
-        FILE,
+    private sealed interface Screen {
+        data object Observer : Screen
+
+        data object Settings : Screen
+
+        data object ScanHistory : Screen
+
+        data class Scan(val startTime: Instant) : Screen
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -97,8 +119,12 @@ class MainActivity : ComponentActivity() {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 try {
                     initializeNfc()
-                    awaitCancellation()
+                    while (true) {
+                        delay(saveInterval)
+                        saveCurrentScan()
+                    }
                 } finally {
+                    withContext(NonCancellable) { saveCurrentScan() }
                     withContext(NonCancellable + Dispatchers.IO) {
                         nfcConfigurationMutex.withLock { unregisterNfcEventCallback() }
                     }
@@ -110,107 +136,17 @@ class MainActivity : ComponentActivity() {
             val snackbarHostState = remember { SnackbarHostState() }
             val scope = rememberCoroutineScope()
 
-            val loopEvents = loopEventSorter.events
-
-            var currentLoop: List<Loop> by remember { mutableStateOf(listOf()) }
-
             // Derive compose state from activity's mutable state - ensures recomposition
             // whenever the activity state changes (from initializeNfc or button toggle)
             val observeModeEnabledDerived by remember {
                 derivedStateOf { this@MainActivity.observeModeEnabledState.value }
             }
 
-            var settingsOpen by remember { mutableStateOf(false) }
+            var screen by remember { mutableStateOf<Screen>(Screen.Observer) }
             val defaultWalletInfo = rememberDefaultWalletInfo()
             val listState = rememberLazyListState()
+            val scanHistoryListState = rememberLazyListState()
             var currentMode by remember { mutableStateOf(settings.defaultDisplayMode) }
-
-            fun sharePollingData(mode: ExportShareMode) {
-                val eventsSnapshot = loopEvents.toList()
-                if (eventsSnapshot.isEmpty()) {
-                    return
-                }
-                scope.launch {
-                    val payloadResult =
-                        withContext(Dispatchers.Default) {
-                            runCatching {
-                                context(pollingFrameNameRegistry) {
-                                    buildPollingExportPayload(appContext, eventsSnapshot)
-                                }
-                            }
-                        }
-                    val payload = payloadResult.getOrNull()
-                    if (payload == null) {
-                        Log.e(TAG, "Unable to export polling data", payloadResult.exceptionOrNull())
-                        snackbarHostState.showSnackbar(
-                            appContext.getString(R.string.export_share_failure),
-                        )
-                        return@launch
-                    }
-
-                    val shareTitle = appContext.getString(R.string.export_share_title)
-
-                    when (mode) {
-                        ExportShareMode.TEXT -> {
-                            val chooser =
-                                Intent.createChooser(
-                                    Intent(Intent.ACTION_SEND).apply {
-                                        type = "application/json"
-                                        putExtra(Intent.EXTRA_TEXT, payload)
-                                        putExtra(Intent.EXTRA_SUBJECT, shareTitle)
-                                        putExtra(Intent.EXTRA_TITLE, shareTitle)
-                                    },
-                                    shareTitle,
-                                )
-
-                            try {
-                                appContext.startActivity(chooser)
-                            } catch (error: ActivityNotFoundException) {
-                                Log.w(TAG, "No handler available for export", error)
-                                snackbarHostState.showSnackbar(
-                                    appContext.getString(R.string.export_share_unavailable),
-                                )
-                            }
-                        }
-
-                        ExportShareMode.FILE -> {
-                            val timestamp = LocalDateTime.now().format(exportFileTimestampFormatter)
-                            val chooserResult =
-                                withContext(Dispatchers.IO) {
-                                    runCatching {
-                                        createJsonFileChooser(
-                                            context = appContext,
-                                            fileName = "observe-mode-export-$timestamp.json",
-                                            title = shareTitle,
-                                            content = payload,
-                                        )
-                                    }
-                                }
-                            val chooser = chooserResult.getOrNull()
-                            if (chooser == null) {
-                                Log.e(
-                                    TAG,
-                                    "Unable to write export file",
-                                    chooserResult.exceptionOrNull(),
-                                )
-                                snackbarHostState.showSnackbar(
-                                    appContext.getString(R.string.export_share_failure),
-                                )
-                                return@launch
-                            }
-
-                            try {
-                                appContext.startActivity(chooser)
-                            } catch (error: ActivityNotFoundException) {
-                                Log.w(TAG, "No handler available for export file", error)
-                                snackbarHostState.showSnackbar(
-                                    appContext.getString(R.string.export_share_unavailable),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
 
             SystemBroadcastReceiver(NfcAdapter.ACTION_ADAPTER_STATE_CHANGED) { intent ->
                 when (intent?.getIntExtra(NfcAdapter.EXTRA_ADAPTER_STATE, NfcAdapter.STATE_OFF)) {
@@ -227,39 +163,25 @@ class MainActivity : ComponentActivity() {
                         PollingFrameNotification::class.java,
                     ) ?: return@SystemBroadcastReceiver
 
-                loopEventSorter.add(event.frames.map { PollingLoopEvent(it, event.at) })
+                val delivery = event.frames.map { PollingLoopEvent(it, event.at) }
+                val finishedScan = scanRecorder.add(delivery, settings.scanTimeout.duration)
+                lifecycleScope.launch { saveScan(finishedScan) }
 
                 errors = emptyList()
+            }
 
-                // Sample 64 last polling loop events.
-                val sample =
-                    loopEventSorter.events
-                        .asReversed()
-                        .asSequence()
-                        .filterIsInstance<PollingLoopEvent>()
-                        .take(sampleThreshold)
-                        .toList()
-                        .reversed()
-                        .toTypedArray()
-
-                // Find a sequence that repeats at least two times back-to-back
-                val unalignedLoop =
-                    largestRepeatingSequence(
-                        sample,
-                        { it1, it2 -> it1.type == it2.type && it1.data.contentEquals(it2.data) },
-                    )
-                // Attempt to align polling loop sequence based on general assumptions about polling
-                // loops
-                val loop = alignPollingLoop(unalignedLoop)
-
-                if (loop.isNotEmpty()) {
-                    currentLoop = mapPollingEventsToLoopActivity(loop)
-                }
+            LaunchedEffect(scanRecorder.events, settings.scanTimeout) {
+                val timeout = settings.scanTimeout.duration
+                val saveDelay = minOf(timeout, maxSaveDelay)
+                delay(saveDelay)
+                saveCurrentScan()
+                delay(timeout - saveDelay)
+                saveScan(scanRecorder.finish())
             }
 
             ObserveModeDemoTheme {
-                if (settingsOpen) {
-                    BackHandler { settingsOpen = false }
+                if (screen == Screen.Settings) {
+                    BackHandler { screen = Screen.Observer }
                     SettingsScreen(
                         listenTechnologies = settings.listenTechnologies,
                         onListenTechnologiesChange = {
@@ -280,6 +202,8 @@ class MainActivity : ComponentActivity() {
                         onObserveModeOnStartChange = { settings.observeModeOnStart = it },
                         defaultDisplayMode = settings.defaultDisplayMode,
                         onDefaultDisplayModeChange = { settings.defaultDisplayMode = it },
+                        scanTimeout = settings.scanTimeout,
+                        onScanTimeoutChange = { settings.scanTimeout = it },
                         walletInfo = defaultWalletInfo,
                         nfcInfo = nfcInfoStore.info,
                         onOpenDefaultApps = {
@@ -297,8 +221,86 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onShareDeviceInfo = { lifecycleScope.launch { shareDeviceInfo() } },
-                        onBack = { settingsOpen = false },
+                        onBack = { screen = Screen.Observer },
                     )
+                    return@ObserveModeDemoTheme
+                }
+
+                val currentScan = scanRecorder.currentScan
+                if (screen == Screen.ScanHistory) {
+                    BackHandler { screen = Screen.Observer }
+                    LaunchedEffect(Unit) { scanStore.load() }
+                    ScanHistoryScreen(
+                        currentScan =
+                            remember(currentScan?.events) {
+                                context(pollingFrameNameRegistry) {
+                                    currentScan?.let { buildScanInfo(it) }
+                                }
+                            },
+                        savedScans = scanStore.scans,
+                        listState = scanHistoryListState,
+                        onOpenScan = { screen = Screen.Scan(it) },
+                        onShare = { lifecycleScope.launch { shareScans(it) } },
+                        onDelete = ::deleteScans,
+                        onBack = { screen = Screen.Observer },
+                    )
+                    return@ObserveModeDemoTheme
+                }
+
+                (screen as? Screen.Scan)?.let { (startTime) ->
+                    BackHandler { screen = Screen.ScanHistory }
+                    val isCurrent = currentScan?.startTime == startTime
+                    // Current scan stays open after it is finished.
+                    var openedScan by remember(startTime) { mutableStateOf<Scan?>(null) }
+                    LaunchedEffect(startTime, currentScan?.events) {
+                        if (isCurrent) {
+                            openedScan = currentScan
+                        } else if (openedScan == null) {
+                            try {
+                                openedScan = scanStore.read(startTime)
+                            } catch (e: IOException) {
+                                Log.e(TAG, "Unable to open scan", e)
+                                showToast(R.string.scan_error_open)
+                                screen = Screen.ScanHistory
+                            }
+                        }
+                    }
+                    val scan = openedScan
+                    if (scan == null) {
+                        Surface(
+                            modifier = Modifier.fillMaxSize(),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            content = {},
+                        )
+                        return@ObserveModeDemoTheme
+                    }
+                    context(pollingFrameNameRegistry) {
+                        ScanScreen(
+                            scan = scan,
+                            savedScan =
+                                scanStore.scans
+                                    ?.find { it.startTime == startTime }
+                                    ?.takeUnless { isCurrent },
+                            displayMode = currentMode,
+                            onDisplayModeChange = { currentMode = it },
+                            onShare = { lifecycleScope.launch { shareScans(setOf(startTime)) } },
+                            onRename = { title ->
+                                lifecycleScope.launch {
+                                    try {
+                                        scanStore.rename(startTime, title)
+                                    } catch (e: IOException) {
+                                        Log.e(TAG, "Unable to rename scan", e)
+                                        showToast(R.string.scan_error_save)
+                                    }
+                                }
+                            },
+                            onDelete = {
+                                screen = Screen.ScanHistory
+                                deleteScans(setOf(startTime))
+                            },
+                            onBack = { screen = Screen.ScanHistory },
+                        )
+                    }
                     return@ObserveModeDemoTheme
                 }
 
@@ -307,17 +309,16 @@ class MainActivity : ComponentActivity() {
                         displayMode = currentMode,
                         onDisplayModeChange = { currentMode = it },
                         errors = errors,
-                        loopEvents = loopEvents,
-                        currentLoop = currentLoop,
+                        loopEvents = scanRecorder.events,
+                        currentLoop = scanRecorder.loop,
                         observeModeEnabled = observeModeEnabledDerived,
                         observeModeSwitching = observeModeSwitching,
                         listState = listState,
                         snackbarHostState = snackbarHostState,
-                        onShareText = { sharePollingData(ExportShareMode.TEXT) },
-                        onShareFile = { sharePollingData(ExportShareMode.FILE) },
+                        onOpenScanHistory = { screen = Screen.ScanHistory },
                         onClear = {
-                            loopEventSorter.clear()
-                            currentLoop = listOf()
+                            val scan = scanRecorder.clear()
+                            lifecycleScope.launch { saveScan(scan) }
                         },
                         onToggleObserveMode = {
                             scope.launch {
@@ -345,7 +346,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         },
-                        onOpenSettings = { settingsOpen = true },
+                        onOpenSettings = { screen = Screen.Settings },
                     )
                 }
             }
@@ -360,27 +361,87 @@ class MainActivity : ComponentActivity() {
     private val isInForeground
         get() = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
 
+    private fun deleteScans(startTimes: Set<Instant>) {
+        if (scanRecorder.startTime in startTimes) scanRecorder.clear()
+        lifecycleScope.launch { scanStore.delete(startTimes) }
+    }
+
+    private suspend fun saveCurrentScan() = saveScan(scanRecorder.takeUnsavedScan())
+
+    private suspend fun saveScan(scan: Scan?) {
+        try {
+            scan?.let { scanStore.save(it) }
+        } catch (e: IOException) {
+            Log.e(TAG, "Unable to save scan", e)
+            showToast(R.string.scan_error_save)
+        }
+    }
+
+    private fun showToast(@StringRes text: Int) =
+        Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+
+    /** Shares each scan as a separate file. */
+    private suspend fun shareScans(startTimes: Set<Instant>) {
+        val chooser =
+            try {
+                withContext(Dispatchers.IO) {
+                    val files =
+                        startTimes.sorted().map { startTime ->
+                            val timestamp =
+                                exportFileTimestampFormatter.format(
+                                    startTime.atZone(ZoneId.systemDefault()),
+                                )
+                            writeSharedFile(
+                                context = this@MainActivity,
+                                fileName = "observe-mode-scan-$timestamp.json",
+                                content = exportScan(startTime),
+                            )
+                        }
+                    createJsonFileChooser(getString(R.string.export_share_title), files)
+                }
+            } catch (e: IOException) {
+                Log.e(TAG, "Unable to export scans", e)
+                showToast(R.string.export_share_failure)
+                return
+            }
+        startActivity(chooser)
+    }
+
+    @Throws(IOException::class)
+    private suspend fun exportScan(startTime: Instant): String {
+        val currentScan = scanRecorder.currentScan
+        // Saved scans contain the software versions they were collected with.
+        if (currentScan?.startTime != startTime) return scanStore.readJson(startTime)
+        return context(pollingFrameNameRegistry) {
+            buildPollingExportPayload(this, currentScan, settings)
+        }
+    }
+
     private suspend fun shareDeviceInfo() {
         val chooser =
             try {
                 withContext(Dispatchers.IO) {
+                    val file =
+                        writeSharedFile(
+                            context = this@MainActivity,
+                            fileName = "observe-mode-device-info.json",
+                            content =
+                                buildDeviceReport(
+                                    context = this@MainActivity,
+                                    nfcInfo = nfcInfoStore.refresh(),
+                                    secureElements = findSecureElementInfo(this@MainActivity),
+                                    defaultWalletInfo = findDefaultWalletInfo(this@MainActivity),
+                                    settings = settings,
+                                ),
+                        )
                     createJsonFileChooser(
-                        context = this@MainActivity,
-                        fileName = "observe-mode-device-info.json",
-                        title = getString(R.string.settings_device_share_title),
-                        content =
-                            buildDeviceReport(
-                                context = this@MainActivity,
-                                nfcInfo = nfcInfoStore.refresh(),
-                                secureElements = findSecureElementInfo(this@MainActivity),
-                                defaultWalletInfo = findDefaultWalletInfo(this@MainActivity),
-                                settings = settings,
-                            ),
+                        getString(R.string.settings_device_share_title),
+                        listOf(file),
                     )
                 }
             } catch (e: IOException) {
                 Log.e(TAG, "Unable to write device information", e)
-                Toast.makeText(this, R.string.export_share_failure, Toast.LENGTH_SHORT).show()
+                showToast(R.string.export_share_failure)
                 return
             }
         startActivity(chooser)
@@ -562,7 +623,8 @@ class MainActivity : ComponentActivity() {
 
     private fun addEvent(type: CardEmulationEvent.Type) {
         Log.d(TAG, "Card emulation event: $type")
-        loopEventSorter.add(CardEmulationEvent(type))
+        val finishedScan = scanRecorder.add(CardEmulationEvent(type), settings.scanTimeout.duration)
+        lifecycleScope.launch { saveScan(finishedScan) }
     }
 
     private fun registerNfcEventCallback(cardEmulation: CardEmulation) {

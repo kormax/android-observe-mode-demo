@@ -63,27 +63,11 @@ class PollingLoopEvent(
 
     constructor(
         frame: PollingFrame,
-    ) : this(
-        frame.timestamp,
-        frame.type,
-        frame.data,
-        frame.vendorSpecificGain,
-        -1,
-        SystemClock.elapsedRealtimeNanos(),
-    )
+        at: Long,
+    ) : this(frame.timestamp, frame.type, frame.data, frame.vendorSpecificGain, -1, at)
 
-    constructor(
-        frame: PollingFrame,
-        delta: Long,
-        at: Long = SystemClock.elapsedRealtimeNanos(),
-    ) : this(
-        frame.timestamp,
-        frame.type,
-        frame.data,
-        frame.vendorSpecificGain,
-        frame.timestamp - delta,
-        at,
-    )
+    val timestampNanos: Long
+        get() = timestamp * 1_000
 
     fun withDelta(delta: Long): PollingLoopEvent {
         return PollingLoopEvent(timestamp, type, data, vendorSpecificGain, delta, at)
@@ -451,14 +435,6 @@ fun mapPollingFrameTypeToName(type: Int) = mapPollingFrameTypeToNameAndColor(typ
 fun mapPollingLoopToString(frames: Array<PollingFrame>) =
     frames.map { mapPollingFrameTypeToName(it.type) }.joinToString("") { it }
 
-fun mapPollingLoopEventToString(event: PollingLoopEvent): String =
-    "${
-    mapPollingFrameTypeToName(event.type)
-}(${event.data.toHexString()})[${event.timestamp}]"
-
-fun mapPollingLoopEventsToString(events: Collection<PollingLoopEvent>): String =
-    "${events.map { mapPollingLoopEventToString(it) }}"
-
 inline fun <reified T> smallestRepeatingSequence(
     arr: Array<T>,
     noinline comparator: (T, T) -> Boolean,
@@ -654,6 +630,7 @@ fun buildPollingExportPayload(
         val frameJson =
             JSONObject().apply {
                 put("timestamp", event.timestamp)
+                put("arrivalTimestamp", event.at / 1_000)
                 put("type", event.typeName)
                 put("data", event.data.toHexString())
                 put("vendorSpecificGain", event.vendorSpecificGain)

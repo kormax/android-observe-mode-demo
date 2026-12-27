@@ -81,6 +81,7 @@ import com.kormax.observemodedemo.device.NfcInfoStore
 import com.kormax.observemodedemo.device.buildDeviceReport
 import com.kormax.observemodedemo.device.findDefaultWalletInfo
 import com.kormax.observemodedemo.device.findSecureElementInfo
+import com.kormax.observemodedemo.nfc.PollingLoopEventSorter
 import com.kormax.observemodedemo.settings.AppSettings
 import com.kormax.observemodedemo.ui.SettingsScreen
 import com.kormax.observemodedemo.ui.rememberDefaultWalletInfo
@@ -116,9 +117,7 @@ class MainActivity : ComponentActivity() {
     private var appliedDiscoveryTechnologies: DiscoveryTechnologies? = null
     private val nfcInfoStore by lazy { NfcInfoStore.getInstance(this) }
     private val component by lazy { ComponentName(this, ObserveModeHostApduService::class.java) }
-    private val sortThreshold = 16
     private val sampleThreshold = 64
-    private val wrapThreshold = 1_000_000L * 3 // 3 seconds
     private val exportFileTimestampFormatter = DateTimeFormatter.ofPattern("yyyyMMddHHmmss")
 
     private data class DiscoveryTechnologies(val poll: Int, val listen: Int)
@@ -150,7 +149,8 @@ class MainActivity : ComponentActivity() {
             val snackbarHostState = remember { SnackbarHostState() }
             val scope = rememberCoroutineScope()
 
-            var loopEvents: List<PollingLoopEvent> by remember { mutableStateOf(listOf()) }
+            val loopEventSorter = remember { PollingLoopEventSorter() }
+            val loopEvents = loopEventSorter.events
 
             var currentLoop: List<Loop> by remember { mutableStateOf(listOf()) }
 
@@ -272,61 +272,12 @@ class MainActivity : ComponentActivity() {
                         PollingFrameNotification::class.java,
                     ) ?: return@SystemBroadcastReceiver
 
-                loopEvents += event.frames.map { PollingLoopEvent(it, -1, event.at) }
-
-                val toSort = loopEvents.takeLast(maxOf(sortThreshold, event.frames.size) + 1)
-
-                // HostEmulation manager may deliver "Expeditable" frame types (F, U) in front of
-                // all of the other frames regardless of the original order.
-                // Because of that, we have to re-sort the received loop events back after the fact.
-                // What complicates the task, is that the timestamp value may wrap back
-                // due to specifics of internal timer implementation on the NFC controller
-                // To handle that, we can sample N last frames, find out which ones were not wrapped
-                // by checking that they are not M seconds earlier than the first frame, and split
-                // frames into wrapped and not-wrapped after the fact
-                // Inside of those two groups, we can restore the order by sorting via timestamps.
-                // For the resulting events, re-calculate the delta from the previous event,
-                // and replace last N events with the updated ones
-                if (toSort.isNotEmpty()) {
-                    val first = toSort.first()
-
-                    val (wrapped, notWrapped) =
-                        toSort.drop(1).partition { it.timestamp < first.timestamp - wrapThreshold }
-
-                    if (wrapped.isNotEmpty()) {
-                        Log.i(
-                            TAG,
-                            "Loop wrapped" +
-                                " from ${notWrapped.size} ${
-                                        mapPollingLoopEventsToString(
-                                            notWrapped,
-                                        )
-                                    }" +
-                                " to ${wrapped.size} ${mapPollingLoopEventsToString(wrapped)}",
-                        )
-                    }
-
-                    val sorted =
-                        (notWrapped.sortedBy { it.timestamp } + wrapped.sortedBy { it.timestamp })
-
-                    // Update deltas for sorted elements
-                    var previousTimestamp = first.timestamp
-                    val updated =
-                        sorted
-                            .mapIndexed { index, element ->
-                                val delta = (element.timestamp - previousTimestamp).coerceAtLeast(0)
-                                previousTimestamp = element.timestamp
-                                element.withDelta(delta)
-                            }
-                            .toMutableList()
-
-                    loopEvents = loopEvents.dropLast(updated.size) + updated
-                }
+                loopEventSorter.add(event.frames.map { PollingLoopEvent(it, event.at) })
 
                 errors = emptyList()
 
                 // Sample 64 last frames.
-                val sample = loopEvents.takeLast(sampleThreshold).toTypedArray()
+                val sample = loopEventSorter.events.takeLast(sampleThreshold).toTypedArray()
 
                 // Find a sequence that repeats at least two times back-to-back
                 val unalignedLoop =
@@ -452,7 +403,7 @@ class MainActivity : ComponentActivity() {
                                 }
                                 IconButton(
                                     onClick = {
-                                        loopEvents = listOf()
+                                        loopEventSorter.clear()
                                         currentLoop = listOf()
                                     },
                                 ) {

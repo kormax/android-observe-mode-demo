@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "com.kormax.observemodedemo"
-    compileSdk { version = release(37) }
+    compileSdk { version = release(37) { minorApiLevel = 2 } }
 
     defaultConfig {
         applicationId = "com.kormax.observemodedemo"
@@ -42,6 +42,7 @@ kotlin {
             "kotlin.ExperimentalUnsignedTypes",
             "kotlin.ExperimentalStdlibApi",
             "androidx.compose.material3.ExperimentalMaterial3Api",
+            "androidx.compose.material3.ExperimentalMaterial3ExpressiveApi",
         )
     }
 }
@@ -54,8 +55,10 @@ dependencies {
     implementation(libs.androidx.ui)
     implementation(libs.androidx.ui.graphics)
     implementation(libs.androidx.ui.tooling.preview)
+    implementation(libs.androidx.material.icons.core)
     implementation(libs.androidx.material3)
     implementation(libs.androidx.palette)
+    implementation(libs.material)
     testImplementation(libs.junit)
     testImplementation(libs.json)
     androidTestImplementation(libs.androidx.junit)

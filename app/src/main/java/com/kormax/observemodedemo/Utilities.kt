@@ -78,6 +78,8 @@ class PollingLoopEvent(
         val A = PollingFrame.POLLING_LOOP_TYPE_A
         val B = PollingFrame.POLLING_LOOP_TYPE_B
         val F = PollingFrame.POLLING_LOOP_TYPE_F
+        /** NFC-V, which [PollingFrame] defines no constant for. */
+        val V = 'V'.code
         val ON = PollingFrame.POLLING_LOOP_TYPE_ON
         val OFF = PollingFrame.POLLING_LOOP_TYPE_OFF
         val UNKNOWN = PollingFrame.POLLING_LOOP_TYPE_UNKNOWN
@@ -102,6 +104,7 @@ class PollingLoopEvent(
             A -> "A"
             B -> "B"
             F -> "F"
+            V -> "V"
             UNKNOWN -> "U"
             ON -> "O"
             OFF -> "X"
@@ -160,7 +163,8 @@ fun mapPollingFrameTypeToNameAndColor(type: Int) =
     when (type) {
         PollingLoopEvent.A -> ("A" to Color(0xFF0E79B2))
         PollingLoopEvent.B -> ("B" to Color(0xFFF53E54))
-        PollingLoopEvent.F -> ("F" to Color(0xFF7AC74F))
+        PollingLoopEvent.F -> ("F" to Color(0xFF9EBD89))
+        PollingLoopEvent.V -> ("V" to Color(0xFFFFB300))
         PollingLoopEvent.OFF -> ("X" to Color.DarkGray)
         PollingLoopEvent.ON -> ("O" to Color.White)
         PollingLoopEvent.UNKNOWN -> ("U" to Color.Magenta)
@@ -349,6 +353,25 @@ fun mapPollingEventsToLoopActivity(events: Array<PollingLoopEvent>): List<Loop> 
         result += Loop(startDelta, -1, elements.map { it }.toTypedArray(), now())
     }
     return result
+}
+
+/**
+ * Splits events into field sessions.
+ *
+ * A field-on event always starts a session and a field-off event always ends one, even when the
+ * matching event was lost.
+ */
+fun splitIntoFieldSessions(events: List<PollingLoopEvent>): List<List<PollingLoopEvent>> {
+    val sessions = mutableListOf<MutableList<PollingLoopEvent>>()
+    var previousType = PollingLoopEvent.OFF
+    for (event in events) {
+        if (event.type == PollingLoopEvent.ON || previousType == PollingLoopEvent.OFF) {
+            sessions += mutableListOf<PollingLoopEvent>()
+        }
+        sessions.last() += event
+        previousType = event.type
+    }
+    return sessions
 }
 
 context(registry: PollingFrameNameRegistry)

@@ -3,6 +3,7 @@ package com.kormax.observemodedemo
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Intent
+import android.content.res.Configuration
 import android.nfc.NfcAdapter
 import android.nfc.NfcAdapter.FLAG_LISTEN_KEEP
 import android.nfc.NfcAdapter.FLAG_READER_DISABLE
@@ -17,63 +18,15 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.wrapContentHeight
-import androidx.compose.foundation.layout.wrapContentWidth
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Email
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material.icons.rounded.Warning
-import androidx.compose.material3.Button
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Divider
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ElevatedCard
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.compositeOver
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -84,6 +37,7 @@ import com.kormax.observemodedemo.device.findSecureElementInfo
 import com.kormax.observemodedemo.nfc.PollingLoopEventSorter
 import com.kormax.observemodedemo.nfc.frame.PollingFrameNameRegistry
 import com.kormax.observemodedemo.settings.AppSettings
+import com.kormax.observemodedemo.ui.ObserverScreen
 import com.kormax.observemodedemo.ui.SettingsScreen
 import com.kormax.observemodedemo.ui.rememberDefaultWalletInfo
 import com.kormax.observemodedemo.ui.theme.ObserveModeDemoTheme
@@ -109,6 +63,7 @@ class MainActivity : ComponentActivity() {
     private var errors by mutableStateOf(listOf<String>())
     private val observeModeEnabledState = mutableStateOf(false)
     private val desiredObserveModeEnabledState = mutableStateOf(true)
+    private var observeModeSwitching by mutableStateOf(false)
     private var registeredNfcEventCallback: CardEmulation.NfcEventCallback? = null
     private var registeredNfcEventCardEmulation: CardEmulation? = null
     private val nfcConfigurationMutex = Mutex()
@@ -131,6 +86,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         val appContext = this
         desiredObserveModeEnabledState.value = settings.observeModeOnStart
 
@@ -162,21 +118,12 @@ class MainActivity : ComponentActivity() {
                 derivedStateOf { this@MainActivity.observeModeEnabledState.value }
             }
 
-            var exportMenuExpanded by remember { mutableStateOf(false) }
-            var settingsMenuExpanded by remember { mutableStateOf(false) }
             var settingsOpen by remember { mutableStateOf(false) }
             val defaultWalletInfo = rememberDefaultWalletInfo()
             val listState = rememberLazyListState()
             var currentMode by remember { mutableStateOf(settings.defaultDisplayMode) }
 
-            LaunchedEffect(loopEvents.isEmpty()) {
-                if (loopEvents.isEmpty()) {
-                    exportMenuExpanded = false
-                }
-            }
-
             fun sharePollingData(mode: ExportShareMode) {
-                exportMenuExpanded = false
                 val eventsSnapshot = loopEvents.toList()
                 if (eventsSnapshot.isEmpty()) {
                     return
@@ -345,264 +292,59 @@ class MainActivity : ComponentActivity() {
                     return@ObserveModeDemoTheme
                 }
 
-                Scaffold(
-                    snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-                    topBar = {
-                        TopAppBar(
-                            colors =
-                                TopAppBarDefaults.topAppBarColors(
-                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    titleContentColor = MaterialTheme.colorScheme.primary,
-                                ),
-                            title = { Text(stringResource(R.string.main_title)) },
-                            actions = {
-                                Box {
-                                    IconButton(
-                                        enabled = loopEvents.isNotEmpty(),
-                                        onClick = { exportMenuExpanded = true },
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Share,
-                                            contentDescription =
-                                                stringResource(
-                                                    R.string.export_share_content_description,
-                                                ),
-                                        )
-                                    }
-                                    DropdownMenu(
-                                        expanded = exportMenuExpanded && loopEvents.isNotEmpty(),
-                                        onDismissRequest = { exportMenuExpanded = false },
-                                    ) {
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    stringResource(
-                                                        R.string.export_share_text_option,
-                                                    ),
-                                                )
-                                            },
-                                            onClick = { sharePollingData(ExportShareMode.TEXT) },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = Icons.Outlined.Share,
-                                                    contentDescription = null,
-                                                )
-                                            },
-                                        )
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    stringResource(
-                                                        R.string.export_share_file_option,
-                                                    ),
-                                                )
-                                            },
-                                            onClick = { sharePollingData(ExportShareMode.FILE) },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = Icons.Outlined.Email,
-                                                    contentDescription = null,
-                                                )
-                                            },
-                                        )
-                                    }
+                context(pollingFrameNameRegistry) {
+                    ObserverScreen(
+                        displayMode = currentMode,
+                        onDisplayModeChange = { currentMode = it },
+                        errors = errors,
+                        loopEvents = loopEvents,
+                        currentLoop = currentLoop,
+                        observeModeEnabled = observeModeEnabledDerived,
+                        observeModeSwitching = observeModeSwitching,
+                        listState = listState,
+                        snackbarHostState = snackbarHostState,
+                        onShareText = { sharePollingData(ExportShareMode.TEXT) },
+                        onShareFile = { sharePollingData(ExportShareMode.FILE) },
+                        onClear = {
+                            loopEventSorter.clear()
+                            currentLoop = listOf()
+                        },
+                        onToggleObserveMode = {
+                            scope.launch {
+                                if (observeModeSwitching) {
+                                    return@launch
                                 }
-                                IconButton(
-                                    onClick = {
-                                        loopEventSorter.clear()
-                                        currentLoop = listOf()
-                                    },
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Refresh,
-                                        contentDescription = stringResource(R.string.main_clear),
+                                val desired = !observeModeEnabledState.value
+                                desiredObserveModeEnabledState.value = desired
+
+                                val success =
+                                    ensureNfcConfigured(
+                                        reason = "user toggle",
+                                        reportErrors = false,
+                                    )
+                                if (!success || observeModeEnabledState.value != desired) {
+                                    snackbarHostState.showSnackbar(
+                                        getString(
+                                            if (desired) {
+                                                R.string.error_observe_mode_enable
+                                            } else {
+                                                R.string.error_observe_mode_disable
+                                            },
+                                        ),
                                     )
                                 }
-                                Box {
-                                    IconButton(onClick = { settingsMenuExpanded = true }) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Settings,
-                                            contentDescription =
-                                                stringResource(R.string.menu_content_description),
-                                        )
-                                    }
-                                    DropdownMenu(
-                                        expanded = settingsMenuExpanded,
-                                        onDismissRequest = { settingsMenuExpanded = false },
-                                    ) {
-                                        Text(
-                                            text = stringResource(R.string.menu_display_mode),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier =
-                                                Modifier.padding(
-                                                    horizontal = 12.dp,
-                                                    vertical = 8.dp,
-                                                ),
-                                        )
-                                        for (mode in DisplayMode.entries) {
-                                            DropdownMenuItem(
-                                                text = { Text(stringResource(mode.label)) },
-                                                onClick = {
-                                                    currentMode = mode
-                                                    settingsMenuExpanded = false
-                                                },
-                                                trailingIcon = {
-                                                    if (currentMode == mode) {
-                                                        Icon(
-                                                            imageVector =
-                                                                Icons.Outlined.CheckCircle,
-                                                            contentDescription =
-                                                                stringResource(
-                                                                    R.string.menu_selected,
-                                                                ),
-                                                        )
-                                                    }
-                                                },
-                                            )
-                                        }
-
-                                        Divider()
-
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(stringResource(R.string.settings_title))
-                                            },
-                                            onClick = {
-                                                settingsMenuExpanded = false
-                                                settingsOpen = true
-                                            },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = Icons.Outlined.Settings,
-                                                    contentDescription = null,
-                                                )
-                                            },
-                                        )
-                                    }
-                                }
-                            },
-                        )
-                    },
-                ) { innerPadding ->
-                    Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-                        Column(modifier = Modifier.weight(8f).fillMaxWidth()) {
-                            if (errors.isNotEmpty()) {
-                                Column(
-                                    modifier = Modifier.fillMaxSize().padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    for (error in errors) {
-                                        Row(
-                                            modifier = Modifier.padding(10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Warning,
-                                                contentDescription =
-                                                    stringResource(R.string.main_warning),
-                                            )
-                                            Text(text = error)
-                                        }
-                                    }
-                                }
-                            } else {
-                                LazyColumn(
-                                    state = listState,
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentPadding = PaddingValues(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    userScrollEnabled = true,
-                                ) {
-                                    when (currentMode) {
-                                        DisplayMode.LOOP ->
-                                            items(currentLoop) {
-                                                context(pollingFrameNameRegistry) {
-                                                    PollingLoopItem(loop = it)
-                                                }
-                                            }
-
-                                        DisplayMode.HISTORY ->
-                                            items(loopEvents) {
-                                                context(pollingFrameNameRegistry) {
-                                                    PollingEventItem(
-                                                        event = it,
-                                                        display = "timestamp",
-                                                    )
-                                                }
-                                            }
-                                    }
-                                }
                             }
-                        }
-                        Divider()
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
-                        ) {
-                            Text(
-                                style = MaterialTheme.typography.bodyMedium,
-                                textAlign = TextAlign.Center,
-                                text =
-                                    stringResource(
-                                        if (observeModeEnabledDerived) {
-                                            R.string.main_observe_mode_on
-                                        } else {
-                                            R.string.main_observe_mode_off
-                                        },
-                                    ),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                            )
-                        }
-                        Column(
-                            modifier =
-                                Modifier.weight(1f)
-                                    .fillMaxWidth()
-                                    .background(color = Color.Transparent),
-                            verticalArrangement = Arrangement.Center,
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Button(
-                                onClick = {
-                                    scope.launch {
-                                        val desired =
-                                            !this@MainActivity.observeModeEnabledState.value
-                                        this@MainActivity.desiredObserveModeEnabledState.value =
-                                            desired
-
-                                        val success =
-                                            ensureNfcConfigured(
-                                                reason = "user toggle",
-                                                reportErrors = false,
-                                            )
-                                        val actual = this@MainActivity.observeModeEnabledState.value
-
-                                        val isApplied = success && actual == desired
-                                        snackbarHostState.showSnackbar(
-                                            getString(
-                                                when {
-                                                    desired && isApplied ->
-                                                        R.string.main_observe_mode_enabled
-                                                    desired ->
-                                                        R.string.main_observe_mode_enable_failure
-                                                    isApplied -> R.string.main_observe_mode_disabled
-                                                    else ->
-                                                        R.string.main_observe_mode_disable_failure
-                                                },
-                                            ),
-                                        )
-                                    }
-                                },
-                            ) {
-                                Text(stringResource(R.string.main_observe_mode_toggle))
-                            }
-                        }
-                    }
+                        },
+                        onOpenSettings = { settingsOpen = true },
+                    )
                 }
             }
         }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        enableEdgeToEdge()
     }
 
     private val isInForeground
@@ -664,6 +406,7 @@ class MainActivity : ComponentActivity() {
         }
 
         val currentErrors = mutableListOf<String>()
+        observeModeSwitching = desiredObserveModeEnabledState.value != observeModeEnabledState.value
         val success =
             try {
                 withContext(Dispatchers.IO) {
@@ -677,6 +420,8 @@ class MainActivity : ComponentActivity() {
                 observeModeEnabledState.value = false
                 currentErrors += getString(R.string.error_nfc_unavailable)
                 false
+            } finally {
+                observeModeSwitching = false
             }
         if (reportErrors) {
             errors = currentErrors
@@ -850,123 +595,6 @@ class MainActivity : ComponentActivity() {
         } finally {
             registeredNfcEventCallback = null
             registeredNfcEventCardEmulation = null
-        }
-    }
-}
-
-context(registry: PollingFrameNameRegistry)
-@Composable
-fun PollingLoopItem(loop: Loop) {
-    return Column(
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(
-            text = mapDeltaToTimeText(loop.startDelta),
-            // fontSize = 12.sp
-        )
-
-        ElevatedCard(
-            colors =
-                CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier.fillMaxWidth().wrapContentHeight(),
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                for (event in loop.events) {
-                    // Decide if we want to display delta values between frame blocks or in them
-                    /*Text(
-                        text = mapTimestampToTimeText(event.delta),
-                        fontSize = 12.sp
-                    )*/
-                    PollingEventItem(event = event, display = "delta")
-                }
-                Text(
-                    text = mapDeltaToTimeText(loop.endDelta),
-                    // fontSize = 12.sp
-                )
-            }
-        }
-    }
-}
-
-context(registry: PollingFrameNameRegistry)
-@Composable
-fun PollingEventItem(event: PollingLoopEvent, display: String = "delta") {
-    val (typeName, color) = mapPollingFrameTypeToNameAndColor(event.type)
-    val dataGainDisplayed = typeName !in Constants.POLLING_FRAME_TYPES_WITHOUT_GAIN_AND_DATA
-
-    val (type, delta, gain) =
-        Triple(
-            typeName,
-            when (display) {
-                "delta" -> mapDeltaToTimeText(event.delta)
-                "timestamp" -> event.timestamp.toString()
-                else -> ""
-            },
-            mapVendorSpecificGainToPowerPercentage(event.vendorSpecificGain),
-        )
-
-    ElevatedCard(
-        colors =
-            CardDefaults.cardColors(
-                containerColor =
-                    MaterialTheme.colorScheme.surfaceVariant
-                        .copy(alpha = 0.8f)
-                        .compositeOver(color.copy(alpha = 0.2f)),
-            ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
-        modifier =
-            Modifier.fillMaxWidth()
-                .wrapContentHeight()
-                .border(
-                    width = 1.dp,
-                    color = color.copy(alpha = 0.8f),
-                    shape = MaterialTheme.shapes.medium,
-                ),
-    ) {
-        Column(modifier = Modifier.fillMaxWidth().width(IntrinsicSize.Max)) {
-            Row(
-                modifier =
-                    Modifier.padding(
-                            bottom = if (dataGainDisplayed) 4.dp else 10.dp,
-                            top = 10.dp,
-                            start = 10.dp,
-                            end = 10.dp,
-                        )
-                        .fillMaxWidth(),
-                verticalAlignment = Alignment.Top,
-            ) {
-                Text(text = type, modifier = Modifier.width(32.dp))
-
-                Spacer(modifier = Modifier.width(8.dp))
-
-                Text(text = event.name, modifier = Modifier.weight(1f))
-
-                if (display != "") {
-                    Text(
-                        textAlign = TextAlign.End,
-                        text = delta,
-                        modifier = Modifier.wrapContentWidth(Alignment.End),
-                    )
-                }
-            }
-            if (dataGainDisplayed) {
-                Divider(modifier = Modifier.fillMaxWidth(), color = color.copy(alpha = 0.6f))
-                Row(
-                    modifier =
-                        Modifier.padding(top = 4.dp, bottom = 10.dp, start = 10.dp, end = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(modifier = Modifier.weight(1f), text = event.data.toHexString())
-                    Text(text = gain)
-                }
-            }
         }
     }
 }

@@ -7,9 +7,9 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
 
-class ObserveModeHostApduService : HostApduService() {
-    private val TAG = this::class.java.simpleName
+private const val TAG = "ObserveModeHostApduService"
 
+class ObserveModeHostApduService : HostApduService() {
     override fun processCommandApdu(commandApdu: ByteArray, extras: Bundle?): ByteArray {
         Log.i(TAG, "processCommandApdu(${commandApdu.toHexString()}, ${extras})")
         return ByteArray(0)

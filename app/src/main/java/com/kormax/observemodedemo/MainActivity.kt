@@ -4,16 +4,18 @@ import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Intent
 import android.nfc.NfcAdapter
-import android.nfc.NfcAdapter.FLAG_LISTEN_NFC_PASSIVE_A
-import android.nfc.NfcAdapter.FLAG_LISTEN_NFC_PASSIVE_B
-import android.nfc.NfcAdapter.FLAG_LISTEN_NFC_PASSIVE_F
+import android.nfc.NfcAdapter.FLAG_LISTEN_KEEP
 import android.nfc.NfcAdapter.FLAG_READER_DISABLE
+import android.nfc.NfcAdapter.FLAG_READER_NFC_BARCODE
 import android.nfc.cardemulation.CardEmulation
 import android.nfc.cardemulation.CardEmulation.CATEGORY_PAYMENT
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.util.Log
+import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -31,12 +33,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Email
-import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
@@ -67,14 +71,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.kormax.observemodedemo.device.NfcInfoStore
+import com.kormax.observemodedemo.device.buildDeviceReport
+import com.kormax.observemodedemo.device.findDefaultWalletInfo
+import com.kormax.observemodedemo.device.findSecureElementInfo
+import com.kormax.observemodedemo.settings.AppSettings
+import com.kormax.observemodedemo.ui.SettingsScreen
+import com.kormax.observemodedemo.ui.rememberDefaultWalletInfo
 import com.kormax.observemodedemo.ui.theme.ObserveModeDemoTheme
-import java.io.File
+import com.kormax.observemodedemo.util.createJsonFileChooser
+import java.io.IOException
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import kotlin.time.Duration.Companion.seconds
@@ -89,34 +101,27 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-class MainActivity : ComponentActivity() {
-    private val TAG = this::class.java.simpleName
+private const val TAG = "MainActivity"
 
+class MainActivity : ComponentActivity() {
     private var errors by mutableStateOf(listOf<String>())
-    private var observeModeEnabledState = mutableStateOf(false)
-    private var desiredObserveModeEnabledState = mutableStateOf(true)
+    private val observeModeEnabledState = mutableStateOf(false)
+    private val desiredObserveModeEnabledState = mutableStateOf(true)
     private var registeredNfcEventCallback: CardEmulation.NfcEventCallback? = null
     private var registeredNfcEventCardEmulation: CardEmulation? = null
     private val nfcConfigurationMutex = Mutex()
     private val observeModeRetryDuration = 1.seconds
     private val aids = listOf("A0C0FFEEC0FFEE")
-    private val listenTechnologies =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
-            // Observe Mode does not silence NFC-F on Android 16 and newer.
-            FLAG_LISTEN_NFC_PASSIVE_A or FLAG_LISTEN_NFC_PASSIVE_B
-        } else {
-            FLAG_LISTEN_NFC_PASSIVE_A or FLAG_LISTEN_NFC_PASSIVE_B or FLAG_LISTEN_NFC_PASSIVE_F
-        }
-    private var discoveryTechnologyConfigured = false
-    private val component =
-        ComponentName(
-            "com.kormax.observemodedemo",
-            "com.kormax.observemodedemo.ObserveModeHostApduService",
-        )
+    private val settings by lazy { AppSettings(applicationContext) }
+    private var appliedDiscoveryTechnologies: DiscoveryTechnologies? = null
+    private val nfcInfoStore by lazy { NfcInfoStore.getInstance(this) }
+    private val component by lazy { ComponentName(this, ObserveModeHostApduService::class.java) }
     private val sortThreshold = 16
     private val sampleThreshold = 64
     private val wrapThreshold = 1_000_000L * 3 // 3 seconds
     private val exportFileTimestampFormatter = DateTimeFormatter.ofPattern("yyyyMMddHHmmss")
+
+    private data class DiscoveryTechnologies(val poll: Int, val listen: Int)
 
     private enum class ExportShareMode {
         TEXT,
@@ -126,6 +131,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val appContext = this
+        desiredObserveModeEnabledState.value = settings.observeModeOnStart
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -155,8 +161,11 @@ class MainActivity : ComponentActivity() {
             }
 
             var exportMenuExpanded by remember { mutableStateOf(false) }
-            var modeMenuExpanded by remember { mutableStateOf(false) }
-            var currentMode: DisplayMode by remember { mutableStateOf(DisplayMode.LOOP) }
+            var settingsMenuExpanded by remember { mutableStateOf(false) }
+            var settingsOpen by remember { mutableStateOf(false) }
+            val defaultWalletInfo = rememberDefaultWalletInfo()
+            val listState = rememberLazyListState()
+            var currentMode by remember { mutableStateOf(settings.defaultDisplayMode) }
 
             LaunchedEffect(loopEvents.isEmpty()) {
                 if (loopEvents.isEmpty()) {
@@ -210,51 +219,30 @@ class MainActivity : ComponentActivity() {
                         }
 
                         ExportShareMode.FILE -> {
-                            val fileUriResult =
+                            val timestamp = LocalDateTime.now().format(exportFileTimestampFormatter)
+                            val chooserResult =
                                 withContext(Dispatchers.IO) {
                                     runCatching {
-                                        val exportsDir =
-                                            File(appContext.cacheDir, "exports").apply {
-                                                if (!exists()) {
-                                                    mkdirs()
-                                                }
-                                            }
-                                        val timestamp =
-                                            LocalDateTime.now().format(exportFileTimestampFormatter)
-                                        val exportFile =
-                                            File(exportsDir, "observe-mode-export-$timestamp.json")
-                                        exportFile.writeText(payload)
-                                        FileProvider.getUriForFile(
-                                            appContext,
-                                            "${appContext.packageName}.fileprovider",
-                                            exportFile,
+                                        createJsonFileChooser(
+                                            context = appContext,
+                                            fileName = "observe-mode-export-$timestamp.json",
+                                            title = shareTitle,
+                                            content = payload,
                                         )
                                     }
                                 }
-                            val fileUri = fileUriResult.getOrNull()
-                            if (fileUri == null) {
+                            val chooser = chooserResult.getOrNull()
+                            if (chooser == null) {
                                 Log.e(
                                     TAG,
                                     "Unable to write export file",
-                                    fileUriResult.exceptionOrNull(),
+                                    chooserResult.exceptionOrNull(),
                                 )
                                 snackbarHostState.showSnackbar(
                                     appContext.getString(R.string.export_share_failure),
                                 )
                                 return@launch
                             }
-
-                            val chooser =
-                                Intent.createChooser(
-                                    Intent(Intent.ACTION_SEND).apply {
-                                        type = "application/json"
-                                        putExtra(Intent.EXTRA_STREAM, fileUri)
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                        putExtra(Intent.EXTRA_SUBJECT, shareTitle)
-                                        putExtra(Intent.EXTRA_TITLE, shareTitle)
-                                    },
-                                    shareTitle,
-                                )
 
                             try {
                                 appContext.startActivity(chooser)
@@ -279,8 +267,9 @@ class MainActivity : ComponentActivity() {
 
             SystemBroadcastReceiver(Constants.POLLING_LOOP_EVENT_ACTION) { intent ->
                 val event =
-                    intent?.getParcelableExtra<PollingFrameNotification>(
+                    intent?.getParcelableExtra(
                         Constants.POLLING_LOOP_EVENT_DATA_KEY,
+                        PollingFrameNotification::class.java,
                     ) ?: return@SystemBroadcastReceiver
 
                 loopEvents += event.frames.map { PollingLoopEvent(it, -1, event.at) }
@@ -355,6 +344,50 @@ class MainActivity : ComponentActivity() {
             }
 
             ObserveModeDemoTheme {
+                if (settingsOpen) {
+                    BackHandler { settingsOpen = false }
+                    SettingsScreen(
+                        listenTechnologies = settings.listenTechnologies,
+                        onListenTechnologiesChange = {
+                            settings.listenTechnologies = it
+                            applyDiscoverySettings()
+                        },
+                        barcodePolling = settings.barcodePolling,
+                        onBarcodePollingChange = {
+                            settings.barcodePolling = it
+                            applyDiscoverySettings()
+                        },
+                        discoveryTechnologiesApply = settings.discoveryTechnologiesApply,
+                        onDiscoveryTechnologiesApplyChange = {
+                            settings.discoveryTechnologiesApply = it
+                            applyDiscoverySettings()
+                        },
+                        observeModeOnStart = settings.observeModeOnStart,
+                        onObserveModeOnStartChange = { settings.observeModeOnStart = it },
+                        defaultDisplayMode = settings.defaultDisplayMode,
+                        onDefaultDisplayModeChange = { settings.defaultDisplayMode = it },
+                        walletInfo = defaultWalletInfo,
+                        nfcInfo = nfcInfoStore.info,
+                        onOpenDefaultApps = {
+                            try {
+                                startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+                            } catch (e: ActivityNotFoundException) {
+                                Log.w(TAG, "No default apps settings available", e)
+                            }
+                        },
+                        onOpenNfcSettings = {
+                            try {
+                                startActivity(Intent(Settings.ACTION_NFC_SETTINGS))
+                            } catch (e: ActivityNotFoundException) {
+                                Log.w(TAG, "No NFC settings available", e)
+                            }
+                        },
+                        onShareDeviceInfo = { lifecycleScope.launch { shareDeviceInfo() } },
+                        onBack = { settingsOpen = false },
+                    )
+                    return@ObserveModeDemoTheme
+                }
+
                 Scaffold(
                     snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
                     topBar = {
@@ -364,7 +397,7 @@ class MainActivity : ComponentActivity() {
                                     containerColor = MaterialTheme.colorScheme.primaryContainer,
                                     titleContentColor = MaterialTheme.colorScheme.primary,
                                 ),
-                            title = { Text("NFC Observer") },
+                            title = { Text(stringResource(R.string.main_title)) },
                             actions = {
                                 Box {
                                     IconButton(
@@ -374,7 +407,7 @@ class MainActivity : ComponentActivity() {
                                         Icon(
                                             imageVector = Icons.Outlined.Share,
                                             contentDescription =
-                                                appContext.getString(
+                                                stringResource(
                                                     R.string.export_share_content_description,
                                                 ),
                                         )
@@ -386,7 +419,7 @@ class MainActivity : ComponentActivity() {
                                         DropdownMenuItem(
                                             text = {
                                                 Text(
-                                                    appContext.getString(
+                                                    stringResource(
                                                         R.string.export_share_text_option,
                                                     ),
                                                 )
@@ -402,7 +435,7 @@ class MainActivity : ComponentActivity() {
                                         DropdownMenuItem(
                                             text = {
                                                 Text(
-                                                    appContext.getString(
+                                                    stringResource(
                                                         R.string.export_share_file_option,
                                                     ),
                                                 )
@@ -417,59 +450,79 @@ class MainActivity : ComponentActivity() {
                                         )
                                     }
                                 }
+                                IconButton(
+                                    onClick = {
+                                        loopEvents = listOf()
+                                        currentLoop = listOf()
+                                    },
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Refresh,
+                                        contentDescription = stringResource(R.string.main_clear),
+                                    )
+                                }
                                 Box {
-                                    IconButton(onClick = { modeMenuExpanded = true }) {
+                                    IconButton(onClick = { settingsMenuExpanded = true }) {
                                         Icon(
-                                            imageVector =
-                                                if (modeMenuExpanded) Icons.Outlined.CheckCircle
-                                                else Icons.Outlined.Info,
-                                            contentDescription = "Toggle detailed info",
+                                            imageVector = Icons.Outlined.Settings,
+                                            contentDescription =
+                                                stringResource(R.string.menu_content_description),
                                         )
                                     }
                                     DropdownMenu(
-                                        expanded = modeMenuExpanded,
-                                        onDismissRequest = { modeMenuExpanded = false },
+                                        expanded = settingsMenuExpanded,
+                                        onDismissRequest = { settingsMenuExpanded = false },
                                     ) {
-                                        DropdownMenuItem(
-                                            { Text("History") },
-                                            onClick = {
-                                                currentMode = DisplayMode.HISTORY
-                                                modeMenuExpanded = false
-                                            },
-                                            trailingIcon = {
-                                                if (currentMode == DisplayMode.HISTORY) {
-                                                    Icon(
-                                                        imageVector = Icons.Outlined.CheckCircle,
-                                                        contentDescription = "Activated",
-                                                    )
-                                                }
-                                            },
+                                        Text(
+                                            text = stringResource(R.string.menu_display_mode),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier =
+                                                Modifier.padding(
+                                                    horizontal = 12.dp,
+                                                    vertical = 8.dp,
+                                                ),
                                         )
+                                        for (mode in DisplayMode.entries) {
+                                            DropdownMenuItem(
+                                                text = { Text(stringResource(mode.label)) },
+                                                onClick = {
+                                                    currentMode = mode
+                                                    settingsMenuExpanded = false
+                                                },
+                                                trailingIcon = {
+                                                    if (currentMode == mode) {
+                                                        Icon(
+                                                            imageVector =
+                                                                Icons.Outlined.CheckCircle,
+                                                            contentDescription =
+                                                                stringResource(
+                                                                    R.string.menu_selected,
+                                                                ),
+                                                        )
+                                                    }
+                                                },
+                                            )
+                                        }
 
                                         Divider()
 
                                         DropdownMenuItem(
-                                            { Text("Loop") },
-                                            onClick = {
-                                                currentMode = DisplayMode.LOOP
-                                                modeMenuExpanded = false
+                                            text = {
+                                                Text(stringResource(R.string.settings_title))
                                             },
-                                            trailingIcon = {
-                                                if (currentMode == DisplayMode.LOOP) {
-                                                    Icon(
-                                                        imageVector = Icons.Outlined.CheckCircle,
-                                                        contentDescription = "Activated",
-                                                    )
-                                                }
+                                            onClick = {
+                                                settingsMenuExpanded = false
+                                                settingsOpen = true
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Settings,
+                                                    contentDescription = null,
+                                                )
                                             },
                                         )
                                     }
-                                }
-                                IconButton(onClick = { loopEvents = listOf() }) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Refresh,
-                                        contentDescription = "Clear polling frame history",
-                                    )
                                 }
                             },
                         )
@@ -490,7 +543,8 @@ class MainActivity : ComponentActivity() {
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Rounded.Warning,
-                                                contentDescription = "Warning",
+                                                contentDescription =
+                                                    stringResource(R.string.main_warning),
                                             )
                                             Text(text = error)
                                         }
@@ -498,6 +552,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             } else {
                                 LazyColumn(
+                                    state = listState,
                                     modifier = Modifier.fillMaxSize(),
                                     contentPadding = PaddingValues(12.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -505,38 +560,11 @@ class MainActivity : ComponentActivity() {
                                 ) {
                                     when (currentMode) {
                                         DisplayMode.LOOP ->
-                                            items(
-                                                currentLoop.size,
-                                                {
-                                                    "${loopEvents.getOrNull(it)?.at}:${
-                                                    loopEvents.getOrNull(
-                                                        it,
-                                                    )?.timestamp
-                                                }:${it}"
-                                                },
-                                            ) { index ->
-                                                val loop =
-                                                    currentLoop.getOrNull(index) ?: return@items
-                                                PollingLoopItem(loop = loop)
-                                            }
+                                            items(currentLoop) { PollingLoopItem(loop = it) }
 
                                         DisplayMode.HISTORY ->
-                                            items(
-                                                loopEvents.size,
-                                                {
-                                                    "${loopEvents.getOrNull(it)?.at}:${
-                                                    loopEvents.getOrNull(
-                                                        it,
-                                                    )?.timestamp
-                                                }:${it}"
-                                                },
-                                            ) { index ->
-                                                val event =
-                                                    loopEvents.getOrNull(index) ?: return@items
-                                                PollingEventItem(
-                                                    event = event,
-                                                    display = "timestamp",
-                                                )
+                                            items(loopEvents) {
+                                                PollingEventItem(event = it, display = "timestamp")
                                             }
                                     }
                                 }
@@ -551,8 +579,13 @@ class MainActivity : ComponentActivity() {
                                 style = MaterialTheme.typography.bodyMedium,
                                 textAlign = TextAlign.Center,
                                 text =
-                                    if (observeModeEnabledDerived) "Observe Mode: ON"
-                                    else "Observe Mode: OFF",
+                                    stringResource(
+                                        if (observeModeEnabledDerived) {
+                                            R.string.main_observe_mode_on
+                                        } else {
+                                            R.string.main_observe_mode_off
+                                        },
+                                    ),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                             )
@@ -580,20 +613,24 @@ class MainActivity : ComponentActivity() {
                                             )
                                         val actual = this@MainActivity.observeModeEnabledState.value
 
+                                        val isApplied = success && actual == desired
                                         snackbarHostState.showSnackbar(
-                                            "Observe mode " +
-                                                (if (desired) "enabled" else "disabled") +
-                                                " " +
-                                                (if (success && actual == desired) {
-                                                    "successfully"
-                                                } else {
-                                                    "unsuccessfully"
-                                                }),
+                                            getString(
+                                                when {
+                                                    desired && isApplied ->
+                                                        R.string.main_observe_mode_enabled
+                                                    desired ->
+                                                        R.string.main_observe_mode_enable_failure
+                                                    isApplied -> R.string.main_observe_mode_disabled
+                                                    else ->
+                                                        R.string.main_observe_mode_disable_failure
+                                                },
+                                            ),
                                         )
                                     }
                                 },
                             ) {
-                                Text("Toggle Observe Mode")
+                                Text(stringResource(R.string.main_observe_mode_toggle))
                             }
                         }
                     }
@@ -605,12 +642,45 @@ class MainActivity : ComponentActivity() {
     private val isInForeground
         get() = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
 
+    private suspend fun shareDeviceInfo() {
+        val chooser =
+            try {
+                withContext(Dispatchers.IO) {
+                    createJsonFileChooser(
+                        context = this@MainActivity,
+                        fileName = "observe-mode-device-info.json",
+                        title = getString(R.string.settings_device_share_title),
+                        content =
+                            buildDeviceReport(
+                                context = this@MainActivity,
+                                nfcInfo = nfcInfoStore.refresh(),
+                                secureElements = findSecureElementInfo(this@MainActivity),
+                                defaultWalletInfo = findDefaultWalletInfo(this@MainActivity),
+                                settings = settings,
+                            ),
+                    )
+                }
+            } catch (e: IOException) {
+                Log.e(TAG, "Unable to write device information", e)
+                Toast.makeText(this, R.string.export_share_failure, Toast.LENGTH_SHORT).show()
+                return
+            }
+        startActivity(chooser)
+    }
+
     private suspend fun initializeNfc(adapterStateChanged: Boolean = false) {
         ensureNfcConfigured(
             reason = if (adapterStateChanged) "adapter state change" else "activity resume",
             adapterStateChanged = adapterStateChanged,
             reportErrors = true,
         )
+        nfcInfoStore.refresh()
+    }
+
+    private fun applyDiscoverySettings() {
+        lifecycleScope.launch {
+            ensureNfcConfigured(reason = "settings change", reportErrors = true)
+        }
     }
 
     /** Applies the NFC configuration and returns whether every step succeeded. */
@@ -621,7 +691,7 @@ class MainActivity : ComponentActivity() {
     ): Boolean = nfcConfigurationMutex.withLock {
         if (adapterStateChanged) {
             // Android clears the discovery technology when NFC is turned off.
-            discoveryTechnologyConfigured = false
+            appliedDiscoveryTechnologies = null
         }
         if (!isInForeground) {
             return@withLock false
@@ -639,7 +709,7 @@ class MainActivity : ComponentActivity() {
                 // NfcAdapter methods throw while the NFC service is restarting.
                 Log.e(TAG, "NFC is unavailable after $reason", e)
                 observeModeEnabledState.value = false
-                currentErrors += "NFC is unavailable"
+                currentErrors += getString(R.string.error_nfc_unavailable)
                 false
             }
         if (reportErrors) {
@@ -660,15 +730,15 @@ class MainActivity : ComponentActivity() {
             }
 
         if (nfcAdapter == null) {
-            errors += "Unable to get NfcAdapter"
+            errors += getString(R.string.error_nfc_adapter)
             return false
         } else if (!nfcAdapter.isEnabled) {
             observeModeEnabledState.value = false
-            errors += "NFC is disabled"
+            errors += getString(R.string.error_nfc_disabled)
             return false
         } else if (!nfcAdapter.isObserveModeSupported) {
             observeModeEnabledState.value = false
-            errors += "Observe Mode is not supported on this device"
+            errors += getString(R.string.error_observe_mode_unsupported)
             return false
         }
 
@@ -681,7 +751,7 @@ class MainActivity : ComponentActivity() {
             }
 
         if (cardEmulation == null) {
-            errors += "Unable to get CardEmulation"
+            errors += getString(R.string.error_card_emulation)
             return false
         }
 
@@ -697,11 +767,11 @@ class MainActivity : ComponentActivity() {
                     desiredObserveModeEnabled,
                 )
             ) {
-                errors += "Unable to set default Observe Mode preference"
+                errors += getString(R.string.error_observe_mode_preference)
             }
 
             if (!cardEmulation.setPreferredService(this@MainActivity, component)) {
-                errors += "Unable to set preferred service"
+                errors += getString(R.string.error_preferred_service)
             }
 
             // setObserveModeEnabled fails during a transaction.
@@ -721,9 +791,9 @@ class MainActivity : ComponentActivity() {
                 Log.w(TAG, "Observe Mode not set to $desiredObserveModeEnabled after $reason")
                 errors +=
                     if (desiredObserveModeEnabled) {
-                        "Unable to enable Observe Mode"
+                        getString(R.string.error_observe_mode_enable)
                     } else {
-                        "Unable to disable Observe Mode"
+                        getString(R.string.error_observe_mode_disable)
                     }
             }
 
@@ -731,19 +801,33 @@ class MainActivity : ComponentActivity() {
                 cardEmulation.getAidsForService(component, CATEGORY_PAYMENT) != aids &&
                     !cardEmulation.registerAidsForService(component, CATEGORY_PAYMENT, aids)
             ) {
-                errors += "Unable to register AID for service"
+                errors += getString(R.string.error_aid)
             }
 
-            if (!discoveryTechnologyConfigured) {
+            val discoveryTechnologies =
+                if (settings.discoveryTechnologiesApply.appliesWhen(desiredObserveModeEnabled)) {
+                    DiscoveryTechnologies(
+                        poll =
+                            if (settings.barcodePolling) {
+                                FLAG_READER_NFC_BARCODE
+                            } else {
+                                FLAG_READER_DISABLE
+                            },
+                        listen = settings.listenTechnologies,
+                    )
+                } else {
+                    DiscoveryTechnologies(poll = FLAG_READER_DISABLE, listen = FLAG_LISTEN_KEEP)
+                }
+            if (appliedDiscoveryTechnologies != discoveryTechnologies) {
                 try {
                     nfcAdapter.setDiscoveryTechnology(
                         this@MainActivity,
-                        FLAG_READER_DISABLE,
-                        listenTechnologies,
+                        discoveryTechnologies.poll,
+                        discoveryTechnologies.listen,
                     )
-                    discoveryTechnologyConfigured = true
+                    appliedDiscoveryTechnologies = discoveryTechnologies
                 } catch (_: Exception) {
-                    errors += "Unable to set discovery technology"
+                    errors += getString(R.string.error_discovery_technology)
                 }
             }
         } catch (e: CancellationException) {

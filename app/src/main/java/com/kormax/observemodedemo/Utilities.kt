@@ -9,12 +9,14 @@ import android.nfc.cardemulation.PollingFrame
 import android.os.Build
 import android.os.Parcelable
 import android.os.SystemClock
+import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.core.content.pm.PackageInfoCompat
 import java.time.Instant
 import java.time.Instant.now
@@ -34,9 +36,9 @@ class Constants {
     }
 }
 
-enum class DisplayMode {
-    HISTORY,
-    LOOP,
+enum class DisplayMode(@param:StringRes val label: Int) {
+    HISTORY(R.string.display_mode_history),
+    LOOP(R.string.display_mode_loop),
 }
 
 data class Loop(
@@ -411,27 +413,17 @@ fun SystemBroadcastReceiver(systemAction: String, onSystemEvent: (intent: Intent
     }
 }
 
+@Composable
 fun mapDeltaToTimeText(microseconds: Long) =
     when {
-        microseconds == -1L -> "Continuous"
-        microseconds >= 60_000_000 -> {
-            val minutes = ceil(microseconds / 60_000_000.0).toInt()
-            "$minutes min"
-        }
-
-        microseconds >= 1_000_000 -> {
-            val seconds = ceil(microseconds / 1_000_000.0).toInt()
-            "$seconds s"
-        }
-
-        microseconds >= 1_000 -> {
-            val milliseconds = ceil(microseconds / 1_000.0).toInt()
-            "$milliseconds ms"
-        }
-
-        else -> {
-            "$microseconds us"
-        }
+        microseconds == -1L -> stringResource(R.string.delta_continuous)
+        microseconds >= 60_000_000 ->
+            stringResource(R.string.delta_minutes, ceil(microseconds / 60_000_000.0).toInt())
+        microseconds >= 1_000_000 ->
+            stringResource(R.string.delta_seconds, ceil(microseconds / 1_000_000.0).toInt())
+        microseconds >= 1_000 ->
+            stringResource(R.string.delta_milliseconds, ceil(microseconds / 1_000.0).toInt())
+        else -> stringResource(R.string.delta_microseconds, microseconds)
     }
 
 fun mapVendorSpecificGainToPowerPercentage(vendorSpecificGain: Int): String {
@@ -651,16 +643,11 @@ fun buildPollingExportPayload(
     frames: List<PollingLoopEvent>,
     exportInstant: Instant = Instant.now(),
 ): String {
-    val packageManager = context.packageManager
     val packageInfo =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            packageManager.getPackageInfo(
-                context.packageName,
-                PackageManager.PackageInfoFlags.of(0),
-            )
-        } else {
-            @Suppress("DEPRECATION") packageManager.getPackageInfo(context.packageName, 0)
-        }
+        context.packageManager.getPackageInfo(
+            context.packageName,
+            PackageManager.PackageInfoFlags.of(0),
+        )
 
     val framesJson = JSONArray()
     frames.forEach { event ->

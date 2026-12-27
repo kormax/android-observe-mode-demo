@@ -7,6 +7,8 @@ import android.nfc.NfcAdapter
 import android.nfc.NfcAdapter.FLAG_LISTEN_KEEP
 import android.nfc.NfcAdapter.FLAG_READER_DISABLE
 import android.nfc.cardemulation.CardEmulation
+import android.nfc.cardemulation.CardEmulation.CATEGORY_PAYMENT
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import androidx.activity.ComponentActivity
@@ -66,21 +68,37 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.kormax.observemodedemo.ui.theme.ObserveModeDemoTheme
 import java.io.File
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private val TAG = this::class.java.simpleName
 
-    private var errors: List<String> = listOf()
+    private var errors by mutableStateOf(listOf<String>())
     private var observeModeEnabledState = mutableStateOf(false)
+    private var desiredObserveModeEnabledState = mutableStateOf(true)
+    private var registeredNfcEventCallback: CardEmulation.NfcEventCallback? = null
+    private var registeredNfcEventCardEmulation: CardEmulation? = null
+    private val nfcConfigurationMutex = Mutex()
+    private val observeModeRetryDuration = 1.seconds
+    private val aids = listOf("A0C0FFEEC0FFEE")
+    private var discoveryTechnologyConfigured = false
     private val component =
         ComponentName(
             "com.kormax.observemodedemo",
@@ -100,17 +118,26 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val appContext = this
 
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                try {
+                    initializeNfc()
+                    awaitCancellation()
+                } finally {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        nfcConfigurationMutex.withLock { unregisterNfcEventCallback() }
+                    }
+                }
+            }
+        }
+
         setContent {
             val snackbarHostState = remember { SnackbarHostState() }
             val scope = rememberCoroutineScope()
 
-            var errors: List<String> by remember { mutableStateOf(this@MainActivity.errors) }
-
             var loopEvents: List<PollingLoopEvent> by remember { mutableStateOf(listOf()) }
 
             var currentLoop: List<Loop> by remember { mutableStateOf(listOf()) }
-
-            var observeModeEnabled by remember { mutableStateOf(false) }
 
             // Derive compose state from activity's mutable state - ensures recomposition
             // whenever the activity state changes (from initializeNfc or button toggle)
@@ -230,6 +257,14 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+                }
+            }
+
+            SystemBroadcastReceiver(NfcAdapter.ACTION_ADAPTER_STATE_CHANGED) { intent ->
+                when (intent?.getIntExtra(NfcAdapter.EXTRA_ADAPTER_STATE, NfcAdapter.STATE_OFF)) {
+                    NfcAdapter.STATE_ON,
+                    NfcAdapter.STATE_OFF ->
+                        lifecycleScope.launch { initializeNfc(adapterStateChanged = true) }
                 }
             }
 
@@ -524,32 +559,27 @@ class MainActivity : ComponentActivity() {
                             Button(
                                 onClick = {
                                     scope.launch {
-                                        val nfcAdapter: NfcAdapter? =
-                                            try {
-                                                NfcAdapter.getDefaultAdapter(appContext)
-                                            } catch (_: Exception) {
-                                                null
-                                            }
+                                        val desired =
+                                            !this@MainActivity.observeModeEnabledState.value
+                                        this@MainActivity.desiredObserveModeEnabledState.value =
+                                            desired
 
-                                        if (nfcAdapter == null) {
-                                            return@launch
-                                        }
-
-                                        val enabled = nfcAdapter.isObserveModeEnabled
-
-                                        val success = nfcAdapter.setObserveModeEnabled(!enabled)
-
-                                        if (success) {
-                                            observeModeEnabled = !enabled
-                                            this@MainActivity.observeModeEnabledState.value =
-                                                !enabled
-                                        }
+                                        val success =
+                                            ensureNfcConfigured(
+                                                reason = "user toggle",
+                                                reportErrors = false,
+                                            )
+                                        val actual = this@MainActivity.observeModeEnabledState.value
 
                                         snackbarHostState.showSnackbar(
                                             "Observe mode " +
-                                                (if (!enabled) "enabled" else "disabled") +
+                                                (if (desired) "enabled" else "disabled") +
                                                 " " +
-                                                (if (success) "successfully" else "unsuccessfully"),
+                                                (if (success && actual == desired) {
+                                                    "successfully"
+                                                } else {
+                                                    "unsuccessfully"
+                                                }),
                                         )
                                     }
                                 },
@@ -563,14 +593,56 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onResume() {
-        super.onResume()
-        lifecycleScope.launch { initializeNfc() }
+    private val isInForeground
+        get() = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+
+    private suspend fun initializeNfc(adapterStateChanged: Boolean = false) {
+        ensureNfcConfigured(
+            reason = if (adapterStateChanged) "adapter state change" else "activity resume",
+            adapterStateChanged = adapterStateChanged,
+            reportErrors = true,
+        )
     }
 
-    private suspend fun initializeNfc() {
-        errors = mutableListOf()
+    /** Applies the NFC configuration and returns whether every step succeeded. */
+    private suspend fun ensureNfcConfigured(
+        reason: String,
+        adapterStateChanged: Boolean = false,
+        reportErrors: Boolean,
+    ): Boolean = nfcConfigurationMutex.withLock {
+        if (adapterStateChanged) {
+            // Android clears the discovery technology when NFC is turned off.
+            discoveryTechnologyConfigured = false
+        }
+        if (!isInForeground) {
+            return@withLock false
+        }
 
+        val currentErrors = mutableListOf<String>()
+        val success =
+            try {
+                withContext(Dispatchers.IO) {
+                    ensureNfcConfiguredLocked(reason = reason, errors = currentErrors)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // NfcAdapter methods throw while the NFC service is restarting.
+                Log.e(TAG, "NFC is unavailable after $reason", e)
+                observeModeEnabledState.value = false
+                currentErrors += "NFC is unavailable"
+                false
+            }
+        if (reportErrors) {
+            errors = currentErrors
+        }
+        success
+    }
+
+    private suspend fun ensureNfcConfiguredLocked(
+        reason: String,
+        errors: MutableList<String>,
+    ): Boolean {
         val nfcAdapter: NfcAdapter? =
             try {
                 NfcAdapter.getDefaultAdapter(this@MainActivity)
@@ -580,10 +652,15 @@ class MainActivity : ComponentActivity() {
 
         if (nfcAdapter == null) {
             errors += "Unable to get NfcAdapter"
-            return
+            return false
         } else if (!nfcAdapter.isEnabled) {
+            observeModeEnabledState.value = false
             errors += "NFC is disabled"
-            return
+            return false
+        } else if (!nfcAdapter.isObserveModeSupported) {
+            observeModeEnabledState.value = false
+            errors += "Observe Mode is not supported on this device"
+            return false
         }
 
         val cardEmulation =
@@ -596,58 +673,124 @@ class MainActivity : ComponentActivity() {
 
         if (cardEmulation == null) {
             errors += "Unable to get CardEmulation"
-            return
+            return false
         }
 
-        if (!cardEmulation.setPreferredService(this@MainActivity, component)) {
-            errors += "Unable to set preferred service"
-        }
+        registerNfcEventCallback(cardEmulation)
 
         try {
-            var observeModeSetSuccess = false
-            val observeModeEnabledBefore = nfcAdapter.isObserveModeEnabled
-            if (!observeModeEnabledBefore) {
-                // Attempt up to 1 second after resume
-                repeat(10) {
-                    if (nfcAdapter.setObserveModeEnabled(true)) {
-                        observeModeSetSuccess = true
-                        return@repeat
-                    }
-                    delay(100)
-                }
-                if (!observeModeSetSuccess) {
-                    errors += "Unable to enable Observe Mode"
-                }
+            val desiredObserveModeEnabled = desiredObserveModeEnabledState.value
+
+            // Must precede setPreferredService, which applies this default.
+            if (
+                !cardEmulation.setShouldDefaultToObserveModeForService(
+                    component,
+                    desiredObserveModeEnabled,
+                )
+            ) {
+                errors += "Unable to set default Observe Mode preference"
             }
 
-            this@MainActivity.observeModeEnabledState.value =
-                observeModeSetSuccess || nfcAdapter.isObserveModeEnabled
+            if (!cardEmulation.setPreferredService(this@MainActivity, component)) {
+                errors += "Unable to set preferred service"
+            }
 
-            if (!cardEmulation.removeAidsForService(component, "payment")) {
-                errors += "Unable to remove AID for service"
+            // setObserveModeEnabled fails during a transaction.
+            val retryStart = TimeSource.Monotonic.markNow()
+            var observeModeSet = nfcAdapter.setObserveModeEnabled(desiredObserveModeEnabled)
+            while (!observeModeSet && retryStart.elapsedNow() < observeModeRetryDuration) {
+                delay(100)
+                if (!isInForeground) {
+                    return false
+                }
+                observeModeSet = nfcAdapter.setObserveModeEnabled(desiredObserveModeEnabled)
+            }
+
+            observeModeEnabledState.value =
+                if (observeModeSet) desiredObserveModeEnabled else nfcAdapter.isObserveModeEnabled
+            if (!observeModeSet) {
+                Log.w(TAG, "Observe Mode not set to $desiredObserveModeEnabled after $reason")
+                errors +=
+                    if (desiredObserveModeEnabled) {
+                        "Unable to enable Observe Mode"
+                    } else {
+                        "Unable to disable Observe Mode"
+                    }
             }
 
             if (
-                !cardEmulation.registerAidsForService(
-                    component,
-                    "payment",
-                    listOf("A0C0FFEEC0FFEE"),
-                )
+                cardEmulation.getAidsForService(component, CATEGORY_PAYMENT) != aids &&
+                    !cardEmulation.registerAidsForService(component, CATEGORY_PAYMENT, aids)
             ) {
                 errors += "Unable to register AID for service"
             }
 
-            try {
-                nfcAdapter.setDiscoveryTechnology(
-                    this@MainActivity,
-                    FLAG_READER_DISABLE,
-                    FLAG_LISTEN_KEEP,
-                )
-            } catch (_: Exception) {
-                errors += "Unable to set discovery technology"
+            if (!discoveryTechnologyConfigured) {
+                try {
+                    nfcAdapter.setDiscoveryTechnology(
+                        this@MainActivity,
+                        FLAG_READER_DISABLE,
+                        FLAG_LISTEN_KEEP,
+                    )
+                    discoveryTechnologyConfigured = true
+                } catch (_: Exception) {
+                    errors += "Unable to set discovery technology"
+                }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             errors += "${e}"
+        }
+
+        return errors.isEmpty()
+    }
+
+    private fun registerNfcEventCallback(cardEmulation: CardEmulation) {
+        if (
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA ||
+                registeredNfcEventCallback != null
+        ) {
+            return
+        }
+
+        val callback =
+            object : CardEmulation.NfcEventCallback {
+                override fun onObserveModeStateChanged(isEnabled: Boolean) {
+                    observeModeEnabledState.value = isEnabled
+                    Log.d(TAG, "Observe Mode state changed: isEnabled=$isEnabled")
+                    if (!isEnabled) {
+                        lifecycleScope.launch {
+                            ensureNfcConfigured(
+                                reason = "observe mode state changed",
+                                reportErrors = false,
+                            )
+                        }
+                    }
+                }
+            }
+
+        try {
+            cardEmulation.registerNfcEventCallback(mainExecutor, callback)
+            registeredNfcEventCallback = callback
+            registeredNfcEventCardEmulation = cardEmulation
+        } catch (e: Exception) {
+            Log.e(TAG, "Unable to register NFC event callback", e)
+        }
+    }
+
+    private fun unregisterNfcEventCallback() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) {
+            return
+        }
+        val callback = registeredNfcEventCallback ?: return
+        try {
+            registeredNfcEventCardEmulation?.unregisterNfcEventCallback(callback)
+        } catch (e: Exception) {
+            Log.e(TAG, "Unable to unregister NFC event callback", e)
+        } finally {
+            registeredNfcEventCallback = null
+            registeredNfcEventCardEmulation = null
         }
     }
 }

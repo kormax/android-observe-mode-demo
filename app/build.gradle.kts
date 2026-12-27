@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "com.kormax.observemodedemo"
-    compileSdk = 35
+    compileSdk { version = release(37) }
 
     defaultConfig {
         applicationId = "com.kormax.observemodedemo"

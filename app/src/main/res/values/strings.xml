@@ -20,6 +20,17 @@
     <string name="main_empty_observe_mode_off">Turn on Observe Mode to begin collecting the data</string>
     <string name="main_frame_field_on">ON</string>
     <string name="main_frame_field_off">OFF</string>
+    <string name="event_nfc_on">NFC on</string>
+    <string name="event_nfc_turning_on">NFC turning on</string>
+    <string name="event_nfc_turning_off">NFC turning off</string>
+    <string name="event_nfc_off">NFC off</string>
+    <string name="event_aid_conflict">AID conflict</string>
+    <string name="event_aid_not_routed">AID not routed</string>
+    <string name="event_off_host_aid_selected">Off-host AID selected</string>
+    <string name="event_nfc_internal_error">NFC internal error</string>
+    <string name="event_nfc_crash_restart">NFC service restarted after a crash</string>
+    <string name="event_nfc_hardware_error">NFC hardware error</string>
+    <string name="event_nfc_command_timeout">NFC controller command timeout</string>
     <string name="main_frame_type_and_gain">%1$s · %2$s</string>
     <string name="main_frame_unnamed">Type %1$s frame</string>
     <string name="error_nfc_unavailable">NFC is unavailable</string>
@@ -40,7 +51,7 @@
     <string name="delta_microseconds">%1$d us</string>
     <string name="menu_content_description">Menu</string>
     <string name="menu_display_mode">Display mode</string>
-    <string name="display_mode_history">History</string>
+    <string name="display_mode_history">Events</string>
     <string name="display_mode_loop">Loop</string>
     <string name="settings_title">Settings</string>
     <string name="settings_back">Back</string>

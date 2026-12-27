@@ -34,6 +34,8 @@ import com.kormax.observemodedemo.device.NfcInfoStore
 import com.kormax.observemodedemo.device.buildDeviceReport
 import com.kormax.observemodedemo.device.findDefaultWalletInfo
 import com.kormax.observemodedemo.device.findSecureElementInfo
+import com.kormax.observemodedemo.nfc.CardEmulationEvent
+import com.kormax.observemodedemo.nfc.CardEmulationEvent.Type
 import com.kormax.observemodedemo.nfc.PollingLoopEventSorter
 import com.kormax.observemodedemo.nfc.frame.PollingFrameNameRegistry
 import com.kormax.observemodedemo.settings.AppSettings
@@ -75,6 +77,7 @@ class MainActivity : ComponentActivity() {
     private val component by lazy { ComponentName(this, ObserveModeHostApduService::class.java) }
     private val pollingFrameNameRegistry by lazy { PollingFrameNameRegistry.load(resources) }
     private val sampleThreshold = 64
+    private val loopEventSorter = PollingLoopEventSorter()
     private val exportFileTimestampFormatter = DateTimeFormatter.ofPattern("yyyyMMddHHmmss")
 
     private data class DiscoveryTechnologies(val poll: Int, val listen: Int)
@@ -107,7 +110,6 @@ class MainActivity : ComponentActivity() {
             val snackbarHostState = remember { SnackbarHostState() }
             val scope = rememberCoroutineScope()
 
-            val loopEventSorter = remember { PollingLoopEventSorter() }
             val loopEvents = loopEventSorter.events
 
             var currentLoop: List<Loop> by remember { mutableStateOf(listOf()) }
@@ -229,8 +231,16 @@ class MainActivity : ComponentActivity() {
 
                 errors = emptyList()
 
-                // Sample 64 last frames.
-                val sample = loopEventSorter.events.takeLast(sampleThreshold).toTypedArray()
+                // Sample 64 last polling loop events.
+                val sample =
+                    loopEventSorter.events
+                        .asReversed()
+                        .asSequence()
+                        .filterIsInstance<PollingLoopEvent>()
+                        .take(sampleThreshold)
+                        .toList()
+                        .reversed()
+                        .toTypedArray()
 
                 // Find a sequence that repeats at least two times back-to-back
                 val unalignedLoop =
@@ -550,6 +560,11 @@ class MainActivity : ComponentActivity() {
         return errors.isEmpty()
     }
 
+    private fun addEvent(type: CardEmulationEvent.Type) {
+        Log.d(TAG, "Card emulation event: $type")
+        loopEventSorter.add(CardEmulationEvent(type))
+    }
+
     private fun registerNfcEventCallback(cardEmulation: CardEmulation) {
         if (
             Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA ||
@@ -560,9 +575,25 @@ class MainActivity : ComponentActivity() {
 
         val callback =
             object : CardEmulation.NfcEventCallback {
+                override fun onRemoteFieldChanged(isDetected: Boolean) =
+                    addEvent(Type.RemoteFieldChanged(isDetected))
+
+                override fun onNfcStateChanged(state: Int) = addEvent(Type.NfcStateChanged(state))
+
+                override fun onAidConflictOccurred(aid: String) =
+                    addEvent(Type.AidConflictOccurred(aid))
+
+                override fun onAidNotRouted(aid: String) = addEvent(Type.AidNotRouted(aid))
+
+                override fun onOffHostAidSelected(aid: String, offHostSecureElement: String) =
+                    addEvent(Type.OffHostAidSelected(aid, offHostSecureElement))
+
+                override fun onInternalErrorReported(errorType: Int) =
+                    addEvent(Type.InternalErrorReported(errorType))
+
                 override fun onObserveModeStateChanged(isEnabled: Boolean) {
+                    addEvent(Type.ObserveModeStateChanged(isEnabled))
                     observeModeEnabledState.value = isEnabled
-                    Log.d(TAG, "Observe Mode state changed: isEnabled=$isEnabled")
                     if (!isEnabled) {
                         lifecycleScope.launch {
                             ensureNfcConfigured(

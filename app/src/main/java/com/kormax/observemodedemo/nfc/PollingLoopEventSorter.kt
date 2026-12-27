@@ -24,10 +24,10 @@ private val maxDeliveryDelay = 3.seconds.inWholeNanoseconds
  * that, we use the arrival time to convert timestamps to detection times, and sort by those.
  */
 class PollingLoopEventSorter {
-    var events by mutableStateOf(listOf<PollingLoopEvent>())
+    var events by mutableStateOf(listOf<NfcEvent>())
         private set
 
-    /** Estimated detection time of each event, uses the same clock as [PollingLoopEvent.at]. */
+    /** Estimated detection time of each event, uses the same clock as [NfcEvent.at]. */
     private val detectionTimes = mutableListOf<Long>()
 
     /** Difference between the detection time and the timestamp of a polling frame. */
@@ -38,24 +38,38 @@ class PollingLoopEventSorter {
     /** Adds frames that were delivered together and updates deltas. */
     fun add(delivery: List<PollingLoopEvent>) {
         if (delivery.isEmpty()) return
+        insert(delivery.zip(estimateDetectionTimes(delivery)))
+    }
+
+    /** Adds [event] by its arrival time and updates deltas. */
+    fun add(event: CardEmulationEvent) = insert(listOf(event to event.at))
+
+    fun clear() {
+        events = listOf()
+        detectionTimes.clear()
+    }
+
+    private fun insert(newEvents: List<Pair<NfcEvent, Long>>) {
         val sorted = events.toMutableList()
         var firstChanged = sorted.size
-        for ((event, detectionTime) in delivery.zip(estimateDetectionTimes(delivery))) {
+        for ((event, detectionTime) in newEvents) {
             val index = detectionTimes.indexOfLast { it <= detectionTime } + 1
             sorted.add(index, event)
             detectionTimes.add(index, detectionTime)
             firstChanged = minOf(firstChanged, index)
         }
+        var previousLoopIndex =
+            (firstChanged - 1 downTo 0).firstOrNull { sorted[it] is PollingLoopEvent }
         for (index in firstChanged..sorted.lastIndex) {
-            val previousTime = detectionTimes[maxOf(index - 1, 0)]
+            // Deltas of a polling loop should not depend on other events.
+            val isLoopEvent = sorted[index] is PollingLoopEvent
+            val previousIndex = if (isLoopEvent) previousLoopIndex else index - 1
+            val previousTime =
+                detectionTimes.getOrNull(previousIndex ?: -1) ?: detectionTimes[index]
             sorted[index] = sorted[index].withDelta((detectionTimes[index] - previousTime) / 1_000)
+            if (isLoopEvent) previousLoopIndex = index
         }
         events = sorted
-    }
-
-    fun clear() {
-        events = listOf()
-        detectionTimes.clear()
     }
 
     private fun estimateDetectionTimes(delivery: List<PollingLoopEvent>): List<Long> {

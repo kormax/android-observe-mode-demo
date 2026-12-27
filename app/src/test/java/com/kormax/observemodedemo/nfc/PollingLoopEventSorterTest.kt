@@ -1,6 +1,7 @@
 package com.kormax.observemodedemo.nfc
 
 import com.kormax.observemodedemo.PollingLoopEvent
+import com.kormax.observemodedemo.nfc.CardEmulationEvent.Type
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -36,7 +37,18 @@ class PollingLoopEventSorterTest {
         )
     }
 
-    private fun timestamps() = sorter.events.map { it.timestamp / 1_000 }
+    @Test
+    fun placesCardEmulationEventWithoutChangingDeltasOfPollingLoop() {
+        deliver(100, at = 100)
+        sorter.add(CardEmulationEvent(Type.ObserveModeStateChanged(false), at = 130 * 1_000_000))
+        deliver(120, 150, at = 150)
+
+        assertEquals(listOf(0L, 20_000L, 10_000L, 30_000L), sorter.events.map { it.delta })
+        assertEquals(2, sorter.events.indexOfFirst { it is CardEmulationEvent })
+    }
+
+    private fun timestamps() =
+        sorter.events.filterIsInstance<PollingLoopEvent>().map { it.timestamp / 1_000 }
 
     /** Timestamps and arrival time are in milliseconds. */
     private fun deliver(vararg timestamps: Long, at: Long) =

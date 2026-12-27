@@ -1,5 +1,8 @@
 package com.kormax.observemodedemo.ui
 
+import android.nfc.NfcAdapter
+import android.nfc.cardemulation.CardEmulation
+import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -75,6 +78,9 @@ import com.kormax.observemodedemo.mapDeltaToTimeText
 import com.kormax.observemodedemo.mapPollingFrameTypeToName
 import com.kormax.observemodedemo.mapPollingFrameTypeToNameAndColor
 import com.kormax.observemodedemo.mapVendorSpecificGainToPowerPercentage
+import com.kormax.observemodedemo.nfc.CardEmulationEvent
+import com.kormax.observemodedemo.nfc.CardEmulationEvent.Type
+import com.kormax.observemodedemo.nfc.NfcEvent
 import com.kormax.observemodedemo.nfc.frame.PollingFrameNameRegistry
 import com.kormax.observemodedemo.splitIntoFieldSessions
 import com.kormax.observemodedemo.ui.theme.tintedContainerColors
@@ -87,7 +93,7 @@ fun ObserverScreen(
     displayMode: DisplayMode,
     onDisplayModeChange: (DisplayMode) -> Unit,
     errors: List<String>,
-    loopEvents: List<PollingLoopEvent>,
+    loopEvents: List<NfcEvent>,
     currentLoop: List<Loop>,
     observeModeEnabled: Boolean,
     observeModeSwitching: Boolean,
@@ -100,6 +106,12 @@ fun ObserverScreen(
     onOpenSettings: () -> Unit,
 ) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val displayedEvents =
+        remember(loopEvents) {
+            loopEvents.filter {
+                it !is CardEmulationEvent || cardEmulationEventTitle(it.type) != null
+            }
+        }
 
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
@@ -159,17 +171,17 @@ fun ObserverScreen(
             val hasContent =
                 when (displayMode) {
                     DisplayMode.LOOP -> currentLoop.isNotEmpty()
-                    DisplayMode.HISTORY -> loopEvents.isNotEmpty()
+                    DisplayMode.HISTORY -> displayedEvents.isNotEmpty()
                 }
             when {
                 errors.isNotEmpty() -> ErrorList(errors)
                 !hasContent ->
                     EmptyState(
                         observing = observeModeEnabled,
-                        framesReceived = loopEvents.isNotEmpty(),
+                        framesReceived = loopEvents.any { it is PollingLoopEvent },
                     )
                 displayMode == DisplayMode.LOOP -> LoopList(currentLoop, listState)
-                else -> HistoryList(loopEvents, listState)
+                else -> HistoryList(displayedEvents, listState)
             }
         }
     }
@@ -413,7 +425,7 @@ private fun LoopList(loops: List<Loop>, listState: LazyListState) {
 
 context(registry: PollingFrameNameRegistry)
 @Composable
-private fun HistoryList(events: List<PollingLoopEvent>, listState: LazyListState) {
+private fun HistoryList(events: List<NfcEvent>, listState: LazyListState) {
     val sessions = remember(events) { splitIntoFieldSessions(events) }
     LazyColumn(
         state = listState,
@@ -425,13 +437,24 @@ private fun HistoryList(events: List<PollingLoopEvent>, listState: LazyListState
             items(session.size) { index ->
                 val event = session[index]
                 val startsNextSession = sessionIndex > 0 && index == 0
-                PollingEventItem(
-                    event = event,
-                    time = event.timestamp.toString(),
-                    index = index,
-                    count = session.size,
-                    modifier = Modifier.padding(top = if (startsNextSession) SESSION_GAP else 0.dp),
-                )
+                val modifier = Modifier.padding(top = if (startsNextSession) SESSION_GAP else 0.dp)
+                when (event) {
+                    is PollingLoopEvent ->
+                        PollingEventItem(
+                            event = event,
+                            time = event.timestamp.toString(),
+                            index = index,
+                            count = session.size,
+                            modifier = modifier,
+                        )
+                    is CardEmulationEvent ->
+                        CardEmulationEventItem(
+                            event = event,
+                            index = index,
+                            count = session.size,
+                            modifier = modifier,
+                        )
+                }
             }
         }
     }
@@ -557,6 +580,77 @@ private fun PollingEventItem(
         )
     }
 }
+
+/** Row of a segmented group with [count] rows. */
+@Composable
+private fun CardEmulationEventItem(
+    event: CardEmulationEvent,
+    index: Int,
+    count: Int,
+    modifier: Modifier = Modifier,
+) {
+    val isError = event.type is Type.InternalErrorReported
+    val colorScheme = MaterialTheme.colorScheme
+    val contentColor =
+        if (isError) colorScheme.onErrorContainer else colorScheme.onSecondaryContainer
+    SegmentedListItem(
+        shapes = ListItemDefaults.segmentedShapes(index = index, count = count),
+        modifier = modifier.fillMaxWidth().heightIn(min = FIELD_ROW_MIN_HEIGHT),
+        contentPadding = FIELD_ROW_PADDING,
+        colors =
+            ListItemDefaults.segmentedColors(
+                containerColor =
+                    if (isError) colorScheme.errorContainer else colorScheme.secondaryContainer,
+                contentColor = contentColor,
+                supportingContentColor = contentColor,
+            ),
+        supportingContent =
+            cardEmulationEventDetails(event.type)?.let { details -> { Text(details) } },
+    ) {
+        Text(
+            text = cardEmulationEventTitle(event.type)?.let { stringResource(it) }.orEmpty(),
+            style = MaterialTheme.typography.labelLargeEmphasized,
+        )
+    }
+}
+
+/** Returns null if the event should not be displayed. */
+@StringRes
+private fun cardEmulationEventTitle(type: Type): Int? =
+    when (type) {
+        is Type.ObserveModeStateChanged ->
+            if (type.isEnabled) R.string.main_observe_mode_on else R.string.main_observe_mode_off
+        // Polling loop already has events for the field.
+        is Type.RemoteFieldChanged -> null
+        is Type.NfcStateChanged ->
+            when (type.state) {
+                NfcAdapter.STATE_ON -> R.string.event_nfc_on
+                NfcAdapter.STATE_TURNING_ON -> R.string.event_nfc_turning_on
+                NfcAdapter.STATE_TURNING_OFF -> R.string.event_nfc_turning_off
+                else -> R.string.event_nfc_off
+            }
+        is Type.AidConflictOccurred -> R.string.event_aid_conflict
+        is Type.AidNotRouted -> R.string.event_aid_not_routed
+        is Type.OffHostAidSelected -> R.string.event_off_host_aid_selected
+        is Type.InternalErrorReported ->
+            when (type.errorType) {
+                CardEmulation.NFC_INTERNAL_ERROR_NFC_CRASH_RESTART ->
+                    R.string.event_nfc_crash_restart
+                CardEmulation.NFC_INTERNAL_ERROR_NFC_HARDWARE_ERROR ->
+                    R.string.event_nfc_hardware_error
+                CardEmulation.NFC_INTERNAL_ERROR_COMMAND_TIMEOUT ->
+                    R.string.event_nfc_command_timeout
+                else -> R.string.event_nfc_internal_error
+            }
+    }
+
+private fun cardEmulationEventDetails(type: Type): String? =
+    when (type) {
+        is Type.AidConflictOccurred -> type.aid
+        is Type.AidNotRouted -> type.aid
+        is Type.OffHostAidSelected -> "${type.aid} · ${type.offHostSecureElement}"
+        else -> null
+    }
 
 context(registry: PollingFrameNameRegistry)
 @Composable

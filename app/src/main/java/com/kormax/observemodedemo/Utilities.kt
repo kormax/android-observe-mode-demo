@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.core.content.pm.PackageInfoCompat
+import com.kormax.observemodedemo.nfc.NfcEvent
 import com.kormax.observemodedemo.nfc.frame.PollingFrameNameRegistry
 import com.kormax.observemodedemo.nfc.frame.PollingLoopFrame
 import java.time.Instant
@@ -58,9 +59,9 @@ class PollingLoopEvent(
     val type: Int,
     val data: ByteArray,
     val vendorSpecificGain: Int,
-    var delta: Long = -1,
-    val at: Long = SystemClock.elapsedRealtimeNanos(),
-) : Parcelable {
+    override val delta: Long = -1,
+    override val at: Long = SystemClock.elapsedRealtimeNanos(),
+) : Parcelable, NfcEvent {
 
     constructor(
         frame: PollingFrame,
@@ -70,7 +71,7 @@ class PollingLoopEvent(
     val timestampNanos: Long
         get() = timestamp * 1_000
 
-    fun withDelta(delta: Long): PollingLoopEvent {
+    override fun withDelta(delta: Long): PollingLoopEvent {
         return PollingLoopEvent(timestamp, type, data, vendorSpecificGain, delta, at)
     }
 
@@ -97,6 +98,18 @@ class PollingLoopEvent(
                     registry.getNameComponents(frame).joinToString("_")
                 }
             }
+
+    context(registry: PollingFrameNameRegistry)
+    override fun toJson(): JSONObject =
+        JSONObject().apply {
+            put("timestamp", timestamp)
+            put("arrivalTimestamp", at / 1_000)
+            put("delta", delta)
+            put("type", typeName)
+            put("data", data.toHexString())
+            put("vendorSpecificGain", vendorSpecificGain)
+            name.takeIf { it.isNotBlank() }?.let { put("name", it) }
+        }
 
     @IgnoredOnParcel
     val typeName: String by lazy {
@@ -361,15 +374,16 @@ fun mapPollingEventsToLoopActivity(events: Array<PollingLoopEvent>): List<Loop> 
  * A field-on event always starts a session and a field-off event always ends one, even when the
  * matching event was lost.
  */
-fun splitIntoFieldSessions(events: List<PollingLoopEvent>): List<List<PollingLoopEvent>> {
-    val sessions = mutableListOf<MutableList<PollingLoopEvent>>()
-    var previousType = PollingLoopEvent.OFF
+fun splitIntoFieldSessions(events: List<NfcEvent>): List<List<NfcEvent>> {
+    val sessions = mutableListOf<MutableList<NfcEvent>>()
+    var previousType: Int? = PollingLoopEvent.OFF
     for (event in events) {
-        if (event.type == PollingLoopEvent.ON || previousType == PollingLoopEvent.OFF) {
-            sessions += mutableListOf<PollingLoopEvent>()
+        val type = (event as? PollingLoopEvent)?.type
+        if (type == PollingLoopEvent.ON || previousType == PollingLoopEvent.OFF) {
+            sessions += mutableListOf<NfcEvent>()
         }
         sessions.last() += event
-        previousType = event.type
+        previousType = type
     }
     return sessions
 }
@@ -377,7 +391,7 @@ fun splitIntoFieldSessions(events: List<PollingLoopEvent>): List<List<PollingLoo
 context(registry: PollingFrameNameRegistry)
 fun buildPollingExportPayload(
     context: Context,
-    frames: List<PollingLoopEvent>,
+    events: List<NfcEvent>,
     exportInstant: Instant = Instant.now(),
 ): String {
     val packageInfo =
@@ -385,20 +399,6 @@ fun buildPollingExportPayload(
             context.packageName,
             PackageManager.PackageInfoFlags.of(0),
         )
-
-    val framesJson = JSONArray()
-    frames.forEach { event ->
-        val frameJson =
-            JSONObject().apply {
-                put("timestamp", event.timestamp)
-                put("arrivalTimestamp", event.at / 1_000)
-                put("type", event.typeName)
-                put("data", event.data.toHexString())
-                put("vendorSpecificGain", event.vendorSpecificGain)
-                event.name.takeIf { it.isNotBlank() }?.let { put("name", it) }
-            }
-        framesJson.put(frameJson)
-    }
 
     val deviceInfo =
         JSONObject().apply {
@@ -425,7 +425,7 @@ fun buildPollingExportPayload(
             put("exportTime", exportInstant.toString())
             put("deviceInfo", deviceInfo)
             put("softwareInfo", softwareInfo)
-            put("frames", framesJson)
+            put("events", JSONArray(events.map { it.toJson() }))
         }
 
     return payload.toString(2)

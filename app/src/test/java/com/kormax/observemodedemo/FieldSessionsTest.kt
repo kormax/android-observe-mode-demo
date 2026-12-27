@@ -1,11 +1,15 @@
 package com.kormax.observemodedemo
 
+import com.kormax.observemodedemo.nfc.CardEmulationEvent
+import com.kormax.observemodedemo.nfc.CardEmulationEvent.Type
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class FieldSessionsTest {
     private fun sessions(types: String): List<String> {
         val events = types.map { type ->
+            if (type == 'c')
+                return@map CardEmulationEvent(Type.ObserveModeStateChanged(true), at = 0)
             PollingLoopEvent(
                 timestamp = 0,
                 type =
@@ -22,9 +26,10 @@ class FieldSessionsTest {
         }
         return splitIntoFieldSessions(events).map { session ->
             session.joinToString("") { event ->
-                when (event.type) {
+                when ((event as? PollingLoopEvent)?.type) {
                     PollingLoopEvent.ON -> "+"
                     PollingLoopEvent.OFF -> "-"
+                    null -> "c"
                     else -> "a"
                 }
             }
@@ -34,6 +39,11 @@ class FieldSessionsTest {
     @Test
     fun completeSessions() {
         assertEquals(listOf("+aa-", "+a-"), sessions("+aa-+a-"))
+    }
+
+    @Test
+    fun cardEmulationEvents() {
+        assertEquals(listOf("+aca-", "cc", "+a"), sessions("+aca-cc+a"))
     }
 
     @Test

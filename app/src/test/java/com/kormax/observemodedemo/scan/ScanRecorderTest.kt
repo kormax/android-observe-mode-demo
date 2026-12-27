@@ -91,6 +91,27 @@ class ScanRecorderTest {
         assertEquals("c", types(recorder.currentScan))
     }
 
+    @Test
+    fun startsNewScanWhenAppMovesToBackground() {
+        deliver("A", at = 0)
+        assertEquals("A", types(deliver("B", at = 1, isBackground = true)))
+        assertEquals(true, recorder.currentScan?.isBackground)
+        assertNull(deliver("F", at = 2, isBackground = true))
+        assertEquals("BF", types(deliver("A", at = 3)))
+        assertEquals(false, recorder.currentScan?.isBackground)
+    }
+
+    @Test
+    fun limitsBackgroundScan() {
+        val limit = ScanRecorder.MAX_BACKGROUND_EVENTS
+        deliver("A".repeat(limit), at = 0, isBackground = true)
+        assertNull(deliver("B", at = 9, isBackground = true))
+        assertNull(deliver("B", at = 18, isBackground = true))
+        assertEquals(limit, recorder.events.size)
+        assertNotNull(deliver("B", at = 29, isBackground = true))
+        assertEquals("B", types(recorder.currentScan))
+    }
+
     private fun types(scan: Scan?) = scan?.let { types(it.events) }
 
     /** Card emulation events are shown as "c". */
@@ -102,7 +123,12 @@ class ScanRecorderTest {
         recorder.add(CardEmulationEvent(type, at = at * 1_000_000_000), 10.seconds)
 
     /** Arrival time is in seconds. */
-    private fun deliver(types: String, at: Long, scanTimeout: Duration = 10.seconds): Scan? =
+    private fun deliver(
+        types: String,
+        at: Long,
+        scanTimeout: Duration = 10.seconds,
+        isBackground: Boolean = false,
+    ): Scan? =
         recorder.add(
             types.mapIndexed { index, type ->
                 PollingLoopEvent(
@@ -114,5 +140,6 @@ class ScanRecorderTest {
                 )
             },
             scanTimeout,
+            isBackground,
         )
 }

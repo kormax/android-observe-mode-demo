@@ -381,6 +381,7 @@ private fun ScanDetails(scan: ScanInfo) {
         }
         Text(
             listOf(
+                    if (scan.isBackground) stringResource(R.string.scan_background) else "",
                     scan.technologies.joinToString(),
                     mapDeltaToTimeText(scan.durationMicros),
                     pluralStringResource(

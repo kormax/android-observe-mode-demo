@@ -20,6 +20,7 @@ class ScanRecorder {
     private val sorter = PollingLoopEventSorter()
     private var lastArrival = 0L
     private var isFinished by mutableStateOf(false)
+    private var isBackground = false
     private var savedEvents = listOf<NfcEvent>()
     private val heldEvents = mutableListOf<List<NfcEvent>>()
 
@@ -42,26 +43,41 @@ class ScanRecorder {
         get() =
             events
                 .takeIf { hasScan && !isFinished }
-                ?.let { Scan(startTime = startTime, title = null, events = it) }
+                ?.let { Scan(startTime, title = null, events = it, isBackground) }
 
     /**
      * Adds frames that were delivered together. If they start a new scan, returns the previous one
      * if it has unsaved events.
      */
-    fun add(delivery: List<PollingLoopEvent>, scanTimeout: Duration): Scan? =
-        addEvents(delivery, scanTimeout)
+    fun add(
+        delivery: List<PollingLoopEvent>,
+        scanTimeout: Duration,
+        isBackground: Boolean = false,
+    ): Scan? = addEvents(delivery, scanTimeout, isBackground)
 
     /** Adds [event]. If it starts a new scan, returns the previous one if it has unsaved events. */
-    fun add(event: CardEmulationEvent, scanTimeout: Duration): Scan? =
-        addEvents(listOf(event), scanTimeout)
+    fun add(
+        event: CardEmulationEvent,
+        scanTimeout: Duration,
+        isBackground: Boolean = false,
+    ): Scan? = addEvents(listOf(event), scanTimeout, isBackground)
 
-    private fun addEvents(newEvents: List<NfcEvent>, scanTimeout: Duration): Scan? {
+    private fun addEvents(
+        newEvents: List<NfcEvent>,
+        scanTimeout: Duration,
+        isBackground: Boolean,
+    ): Scan? {
         if (newEvents.isEmpty()) return null
         val hasActivity = newEvents.any { it.isReaderActivity }
         val inactivity = (newEvents.last().at - lastArrival).nanoseconds
-        val isAfterScan = hasScan && (isFinished || inactivity > scanTimeout)
+        val isAfterScan =
+            hasScan && (isFinished || inactivity > scanTimeout || isBackground != this.isBackground)
         if (isAfterScan && !hasActivity) {
             holdEvents(newEvents)
+            return null
+        }
+        if (isBackground && !isAfterScan && events.size >= MAX_BACKGROUND_EVENTS) {
+            lastArrival = newEvents.last().at
             return null
         }
 
@@ -69,6 +85,7 @@ class ScanRecorder {
         if (hasActivity && !hasScan) {
             startTime = Instant.now().truncatedTo(ChronoUnit.MILLIS)
             isFinished = false
+            this.isBackground = isBackground
         }
         for (group in heldEvents + listOf(newEvents)) {
             sorter.add(group.filterIsInstance<PollingLoopEvent>())
@@ -111,5 +128,10 @@ class ScanRecorder {
         if (events === savedEvents) return null
         savedEvents = events
         return currentScan
+    }
+
+    companion object {
+        /** Limits memory use when the device is left on a reader. */
+        const val MAX_BACKGROUND_EVENTS = 10_000
     }
 }

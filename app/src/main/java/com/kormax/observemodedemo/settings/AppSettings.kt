@@ -11,6 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.edit
 import com.kormax.observemodedemo.DisplayMode
+import com.kormax.observemodedemo.nfc.PollingProfile
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -43,6 +44,27 @@ class AppSettings(context: Context) {
             ScanTimeout.entries.find { it.name == preferences.getString(SCAN_TIMEOUT, null) }
                 ?: ScanTimeout.SECONDS_10,
         )
+
+    private var saveInBackgroundState by
+        mutableStateOf(preferences.getBoolean(SAVE_IN_BACKGROUND, false))
+    private var exitProfilesState by
+        mutableStateOf(
+            preferences.getStringSet(EXIT_PROFILES, null).orEmpty().let { names ->
+                PollingProfile.entries.filter { it.name in names }.toSet()
+            },
+        )
+    private var exitTimeoutState by
+        mutableStateOf(
+            ExitTimeout.entries.find { it.name == preferences.getString(EXIT_TIMEOUT, null) }
+                ?: ExitTimeout.NEVER,
+        )
+    private var exitAppState by
+        mutableStateOf(
+            ExitApp.entries.find { it.name == preferences.getString(EXIT_APP, null) }
+                ?: ExitApp.NONE,
+        )
+    private var notifyInBackgroundState by
+        mutableStateOf(preferences.getBoolean(NOTIFY_IN_BACKGROUND, false))
 
     /** Combination of `NfcAdapter.FLAG_LISTEN_NFC_PASSIVE_*` flags. */
     var listenTechnologies: Int
@@ -87,15 +109,59 @@ class AppSettings(context: Context) {
             preferences.edit { putString(SCAN_TIMEOUT, value.name) }
         }
 
-    private companion object {
-        const val LISTEN_TECHNOLOGIES = "listen_technologies"
-        const val BARCODE_POLLING = "barcode_polling"
-        const val DISCOVERY_TECHNOLOGIES_APPLY = "discovery_technologies_apply"
-        const val OBSERVE_MODE_ON_START = "observe_mode_on_start"
-        const val DEFAULT_DISPLAY_MODE = "default_display_mode"
-        const val SCAN_TIMEOUT = "scan_timeout"
+    var saveInBackground: Boolean
+        get() = saveInBackgroundState && IS_BACKGROUND_SCANNING_SUPPORTED
+        set(value) {
+            saveInBackgroundState = value
+            preferences.edit { putBoolean(SAVE_IN_BACKGROUND, value) }
+        }
 
-        val DEFAULT_LISTEN_TECHNOLOGIES =
+    /** Polling profiles that stop background collection. */
+    var exitProfiles: Set<PollingProfile>
+        get() = exitProfilesState
+        set(value) {
+            exitProfilesState = value
+            preferences.edit { putStringSet(EXIT_PROFILES, value.map { it.name }.toSet()) }
+        }
+
+    var exitTimeout: ExitTimeout
+        get() = exitTimeoutState
+        set(value) {
+            exitTimeoutState = value
+            preferences.edit { putString(EXIT_TIMEOUT, value.name) }
+        }
+
+    var exitApp: ExitApp
+        get() = exitAppState
+        set(value) {
+            exitAppState = value
+            preferences.edit { putString(EXIT_APP, value.name) }
+        }
+
+    var notifyInBackground: Boolean
+        get() = notifyInBackgroundState
+        set(value) {
+            notifyInBackgroundState = value
+            preferences.edit { putBoolean(NOTIFY_IN_BACKGROUND, value) }
+        }
+
+    companion object {
+        /** Android 15 does not report when the reader is gone. */
+        val IS_BACKGROUND_SCANNING_SUPPORTED = Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA
+
+        private const val LISTEN_TECHNOLOGIES = "listen_technologies"
+        private const val BARCODE_POLLING = "barcode_polling"
+        private const val DISCOVERY_TECHNOLOGIES_APPLY = "discovery_technologies_apply"
+        private const val OBSERVE_MODE_ON_START = "observe_mode_on_start"
+        private const val DEFAULT_DISPLAY_MODE = "default_display_mode"
+        private const val SCAN_TIMEOUT = "scan_timeout"
+        private const val SAVE_IN_BACKGROUND = "save_in_background"
+        private const val EXIT_PROFILES = "exit_profiles"
+        private const val EXIT_TIMEOUT = "exit_timeout"
+        private const val EXIT_APP = "exit_app"
+        private const val NOTIFY_IN_BACKGROUND = "notify_in_background"
+
+        private val DEFAULT_LISTEN_TECHNOLOGIES =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
                 // Observe Mode does not silence NFC-F on Android 16 and newer.
                 FLAG_LISTEN_NFC_PASSIVE_A or FLAG_LISTEN_NFC_PASSIVE_B
@@ -124,3 +190,8 @@ fun AppSettings.toJson(): JSONObject =
         .put("barcodePolling", barcodePolling)
         .put("discoveryTechnologiesApply", discoveryTechnologiesApply.name.lowercase())
         .put("scanTimeout", scanTimeout.name.lowercase())
+        .put("saveInBackground", saveInBackground)
+        .put("exitProfiles", JSONArray(exitProfiles.map { it.name.lowercase() }))
+        .put("exitTimeout", exitTimeout.name.lowercase())
+        .put("exitApp", exitApp.name.lowercase())
+        .put("notifyInBackground", notifyInBackground)

@@ -22,6 +22,7 @@ data class ScanInfo(
     val technologies: List<String>,
     val frameCount: Int,
     val durationMicros: Long,
+    val isBackground: Boolean,
 ) {
     fun toSummaryJson(): JSONObject =
         JSONObject()
@@ -39,6 +40,7 @@ data class ScanInfo(
             var technologies = listOf<String>()
             var frameCount = 0
             var durationMicros = 0L
+            var isBackground = false
 
             fun readSummary() {
                 reader.beginObject()
@@ -61,6 +63,7 @@ data class ScanInfo(
                     "title" ->
                         if (reader.peek() == JsonToken.NULL) reader.nextNull()
                         else title = reader.nextString()
+                    "isBackground" -> isBackground = reader.nextBoolean()
                     "summary" -> readSummary()
                     "events" -> break
                     else -> reader.skipValue()
@@ -73,6 +76,7 @@ data class ScanInfo(
                 technologies,
                 frameCount,
                 durationMicros,
+                isBackground,
             )
         }
 
@@ -101,6 +105,7 @@ fun buildScanInfo(scan: Scan): ScanInfo {
         technologies = uniqueFrames.map { it.typeName }.distinct().sorted(),
         frameCount = frames.size,
         durationMicros = calculateDurationMicros(scan.events),
+        isBackground = scan.isBackground,
     )
 }
 

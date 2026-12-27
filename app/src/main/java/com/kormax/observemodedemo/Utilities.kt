@@ -7,7 +7,6 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.nfc.cardemulation.PollingFrame
 import android.os.Build
-import android.os.Parcelable
 import android.os.SystemClock
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
@@ -31,16 +30,11 @@ import com.kormax.observemodedemo.util.orJsonNull
 import java.time.Instant
 import java.time.Instant.now
 import kotlin.math.ceil
-import kotlinx.parcelize.IgnoredOnParcel
-import kotlinx.parcelize.Parcelize
 import org.json.JSONArray
 import org.json.JSONObject
 
 class Constants {
     companion object {
-        const val POLLING_LOOP_EVENT_ACTION = "com.kormax.observemodedemo.POLLING_FRAME_DATA"
-        const val POLLING_LOOP_EVENT_DATA_KEY = "frame"
-
         val POLLING_FRAME_TYPES_WITHOUT_GAIN_AND_DATA = setOf("X", "O")
     }
 }
@@ -57,10 +51,6 @@ data class Loop(
     val timestamp: Instant = now(),
 )
 
-@Parcelize
-class PollingFrameNotification(val frames: Array<PollingFrame>, val at: Long) : Parcelable
-
-@Parcelize
 class PollingLoopEvent(
     val timestamp: Long,
     val type: Int,
@@ -68,7 +58,7 @@ class PollingLoopEvent(
     val vendorSpecificGain: Int,
     override val delta: Long = -1,
     override val at: Long = SystemClock.elapsedRealtimeNanos(),
-) : Parcelable, NfcEvent {
+) : NfcEvent {
 
     constructor(
         frame: PollingFrame,
@@ -143,7 +133,6 @@ class PollingLoopEvent(
             name.takeIf { it.isNotBlank() }?.let { put("name", it) }
         }
 
-    @IgnoredOnParcel
     val typeName: String by lazy {
         return@lazy when (type) {
             A -> "A"

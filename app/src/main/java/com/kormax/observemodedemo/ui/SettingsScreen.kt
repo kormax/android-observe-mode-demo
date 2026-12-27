@@ -91,7 +91,11 @@ import com.kormax.observemodedemo.device.NfcInfo
 import com.kormax.observemodedemo.device.apiLevelLabel
 import com.kormax.observemodedemo.device.findCardEmulationInfo
 import com.kormax.observemodedemo.device.findDefaultWalletInfo
+import com.kormax.observemodedemo.nfc.PollingProfile
+import com.kormax.observemodedemo.settings.AppSettings
 import com.kormax.observemodedemo.settings.DiscoveryTechnologiesApply
+import com.kormax.observemodedemo.settings.ExitApp
+import com.kormax.observemodedemo.settings.ExitTimeout
 import com.kormax.observemodedemo.settings.ScanTimeout
 import com.kormax.observemodedemo.ui.theme.Warning
 import com.kormax.observemodedemo.ui.theme.tintedContainerColors
@@ -141,6 +145,16 @@ fun SettingsScreen(
     onDefaultDisplayModeChange: (DisplayMode) -> Unit,
     scanTimeout: ScanTimeout,
     onScanTimeoutChange: (ScanTimeout) -> Unit,
+    saveInBackground: Boolean,
+    onSaveInBackgroundChange: (Boolean) -> Unit,
+    exitProfiles: Set<PollingProfile>,
+    onExitProfilesChange: (Set<PollingProfile>) -> Unit,
+    exitTimeout: ExitTimeout,
+    onExitTimeoutChange: (ExitTimeout) -> Unit,
+    exitApp: ExitApp,
+    onExitAppChange: (ExitApp) -> Unit,
+    notifyInBackground: Boolean,
+    onNotifyInBackgroundChange: (Boolean) -> Unit,
     walletInfo: DefaultWalletInfo?,
     nfcInfo: NfcInfo,
     onOpenDefaultApps: () -> Unit,
@@ -150,6 +164,12 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val cardEmulation = remember { findCardEmulationInfo(context) }
+    val exitApps = remember {
+        ExitApp.entries.filter { app ->
+            app.packageName == null ||
+                context.packageManager.getLaunchIntentForPackage(app.packageName) != null
+        }
+    }
     val otherWalletIsDefault = walletInfo?.displayName != null && !walletInfo.isThisApp
 
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -310,10 +330,89 @@ fun SettingsScreen(
                         shapes = shapes,
                     )
                 }
-                item(visible = otherWalletIsDefault) { shapes -> WalletWarningItem(shapes) }
+                item(visible = otherWalletIsDefault) { shapes ->
+                    WarningListItem(
+                        title = R.string.settings_default_wallet_warning_title,
+                        items =
+                            listOf(
+                                R.string.settings_default_wallet_warning_filters,
+                                R.string.settings_default_wallet_warning_auto_transact,
+                                R.string.settings_default_wallet_warning_discovery,
+                            ),
+                        shapes = shapes,
+                    )
+                }
                 item(visible = walletInfo?.isThisApp == true) { shapes ->
                     WarningItem(shapes) {
                         Text(stringResource(R.string.settings_default_wallet_this_app_warning))
+                    }
+                }
+            }
+            if (AppSettings.IS_BACKGROUND_SCANNING_SUPPORTED) {
+                SectionTitle(stringResource(R.string.settings_section_background))
+                val canCollect = walletInfo?.isThisApp == true
+                val isCollecting = canCollect && saveInBackground
+                SettingsGroup {
+                    item { shapes ->
+                        SwitchItem(
+                            title = stringResource(R.string.settings_background_save),
+                            description =
+                                stringResource(
+                                    if (canCollect) R.string.settings_background_save_description
+                                    else R.string.settings_background_save_unavailable,
+                                ),
+                            checked = isCollecting,
+                            onCheckedChange = onSaveInBackgroundChange,
+                            shapes = shapes,
+                            enabled = canCollect,
+                        )
+                    }
+                    item(visible = isCollecting) { shapes ->
+                        MultiSelectItem(
+                            title = stringResource(R.string.settings_exit_profiles),
+                            options = PollingProfile.entries,
+                            label = PollingProfile::label,
+                            selected = exitProfiles,
+                            emptyLabel = R.string.settings_exit_profiles_none,
+                            onSelectedChange = onExitProfilesChange,
+                            shapes = shapes,
+                        )
+                    }
+                    item(visible = isCollecting) { shapes ->
+                        DropdownItem(
+                            title = stringResource(R.string.settings_exit_timeout),
+                            options = ExitTimeout.entries,
+                            label = ExitTimeout::label,
+                            selected = exitTimeout,
+                            onSelect = onExitTimeoutChange,
+                            shapes = shapes,
+                        )
+                    }
+                    item(
+                        visible =
+                            isCollecting &&
+                                (exitProfiles.isNotEmpty() || exitTimeout != ExitTimeout.NEVER),
+                    ) { shapes ->
+                        DropdownItem(
+                            title = stringResource(R.string.settings_exit_app),
+                            options = exitApps,
+                            label = ExitApp::label,
+                            selected = exitApp,
+                            onSelect = onExitAppChange,
+                            shapes = shapes,
+                        )
+                    }
+                    item(visible = isCollecting) { shapes ->
+                        SwitchItem(
+                            title = stringResource(R.string.settings_background_notification),
+                            description =
+                                stringResource(
+                                    R.string.settings_background_notification_description,
+                                ),
+                            checked = notifyInBackground,
+                            onCheckedChange = onNotifyInBackgroundChange,
+                            shapes = shapes,
+                        )
                     }
                 }
             }
@@ -380,6 +479,7 @@ private fun SettingsGroup(content: SettingsGroupScope.() -> Unit) {
 private fun itemColors() =
     ListItemDefaults.segmentedColors(
         containerColor = MaterialTheme.colorScheme.surfaceBright,
+        disabledContainerColor = MaterialTheme.colorScheme.surfaceBright,
         selectedContainerColor = MaterialTheme.colorScheme.surfaceBright,
         selectedContentColor = MaterialTheme.colorScheme.onSurface,
         selectedSupportingContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -567,6 +667,57 @@ private fun <T> DropdownItem(
 }
 
 @Composable
+private fun <T> MultiSelectItem(
+    title: String,
+    options: List<T>,
+    label: (T) -> Int,
+    selected: Set<T>,
+    @StringRes emptyLabel: Int,
+    onSelectedChange: (Set<T>) -> Unit,
+    shapes: ListItemShapes,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val selectedLabels = options.filter { it in selected }.map { stringResource(label(it)) }
+    SegmentedListItem(
+        onClick = { expanded = true },
+        shapes = shapes,
+        modifier = Modifier.semantics { role = Role.DropdownList },
+        colors = itemColors(),
+        supportingContent = {
+            Text(selectedLabels.joinToString().ifEmpty { stringResource(emptyLabel) })
+        },
+        trailingContent = {
+            Box {
+                Icon(imageVector = Icons.Filled.ArrowDropDown, contentDescription = null)
+                DropdownMenuPopup(expanded = expanded, onDismissRequest = { expanded = false }) {
+                    DropdownMenuGroup(shapes = MenuDefaults.groupShapes()) {
+                        options.forEachIndexed { index, option ->
+                            val isSelected = option in selected
+                            SelectableDropdownMenuItem(
+                                selected = isSelected,
+                                onClick = {
+                                    onSelectedChange(
+                                        if (isSelected) selected - option else selected + option,
+                                    )
+                                },
+                                text = { Text(stringResource(label(option))) },
+                                shapes =
+                                    MenuDefaults.itemShape(index = index, count = options.size),
+                                selectedLeadingIcon = {
+                                    Icon(Icons.Outlined.Check, contentDescription = null)
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        },
+    ) {
+        Text(title)
+    }
+}
+
+@Composable
 private fun DefaultWalletItem(
     walletInfo: DefaultWalletInfo?,
     onClick: () -> Unit,
@@ -641,18 +792,10 @@ private fun Modifier.skeleton(shape: Shape): Modifier {
 }
 
 @Composable
-private fun WalletWarningItem(shapes: ListItemShapes) {
+private fun WarningListItem(@StringRes title: Int, items: List<Int>, shapes: ListItemShapes) {
     WarningItem(shapes) {
-        Text(
-            text = stringResource(R.string.settings_default_wallet_warning_title),
-            style = MaterialTheme.typography.titleSmall,
-        )
-        for (item in
-            listOf(
-                R.string.settings_default_wallet_warning_filters,
-                R.string.settings_default_wallet_warning_auto_transact,
-                R.string.settings_default_wallet_warning_discovery,
-            )) {
+        Text(text = stringResource(title), style = MaterialTheme.typography.titleSmall)
+        for (item in items) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("•")
                 Text(stringResource(item))
@@ -714,15 +857,17 @@ private fun SwitchItem(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     shapes: ListItemShapes,
+    enabled: Boolean = true,
 ) {
     SegmentedListItem(
         checked = checked,
         onCheckedChange = onCheckedChange,
+        enabled = enabled,
         shapes = shapes.copy(selectedShape = shapes.shape),
         modifier = Modifier.semantics { role = Role.Switch },
         colors = itemColors(),
         supportingContent = { Text(description) },
-        trailingContent = { Switch(checked = checked, onCheckedChange = null) },
+        trailingContent = { Switch(checked = checked, onCheckedChange = null, enabled = enabled) },
     ) {
         Text(title)
     }

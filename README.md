@@ -24,6 +24,8 @@ A user can choose between two display modes:
 
 Each scan is saved to scan history, where it can be viewed, renamed, deleted or shared as JSON.
 
+Scans can also be collected in the background if the application is the default wallet (Android 16 and newer, off by default).
+
 
 # Requirements
 

@@ -18,11 +18,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.pm.PackageInfoCompat
-import kotlinx.parcelize.IgnoredOnParcel
 import java.time.Instant
 import java.time.Instant.now
 import kotlin.experimental.and
 import kotlin.math.ceil
+import kotlinx.parcelize.IgnoredOnParcel
 import kotlinx.parcelize.Parcelize
 import org.json.JSONArray
 import org.json.JSONObject
@@ -62,7 +62,7 @@ class PollingLoopEvent(
 ) : Parcelable {
 
     constructor(
-        frame: PollingFrame
+        frame: PollingFrame,
     ) : this(
         frame.timestamp,
         frame.type,

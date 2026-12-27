@@ -145,7 +145,7 @@ class MainActivity : ComponentActivity() {
                     if (payload == null) {
                         Log.e(TAG, "Unable to export polling data", payloadResult.exceptionOrNull())
                         snackbarHostState.showSnackbar(
-                            appContext.getString(R.string.export_share_failure)
+                            appContext.getString(R.string.export_share_failure),
                         )
                         return@launch
                     }
@@ -170,7 +170,7 @@ class MainActivity : ComponentActivity() {
                             } catch (error: ActivityNotFoundException) {
                                 Log.w(TAG, "No handler available for export", error)
                                 snackbarHostState.showSnackbar(
-                                    appContext.getString(R.string.export_share_unavailable)
+                                    appContext.getString(R.string.export_share_unavailable),
                                 )
                             }
                         }
@@ -205,7 +205,7 @@ class MainActivity : ComponentActivity() {
                                     fileUriResult.exceptionOrNull(),
                                 )
                                 snackbarHostState.showSnackbar(
-                                    appContext.getString(R.string.export_share_failure)
+                                    appContext.getString(R.string.export_share_failure),
                                 )
                                 return@launch
                             }
@@ -227,7 +227,7 @@ class MainActivity : ComponentActivity() {
                             } catch (error: ActivityNotFoundException) {
                                 Log.w(TAG, "No handler available for export file", error)
                                 snackbarHostState.showSnackbar(
-                                    appContext.getString(R.string.export_share_unavailable)
+                                    appContext.getString(R.string.export_share_unavailable),
                                 )
                             }
                         }
@@ -238,7 +238,7 @@ class MainActivity : ComponentActivity() {
             SystemBroadcastReceiver(Constants.POLLING_LOOP_EVENT_ACTION) { intent ->
                 val event =
                     intent?.getParcelableExtra<PollingFrameNotification>(
-                        Constants.POLLING_LOOP_EVENT_DATA_KEY
+                        Constants.POLLING_LOOP_EVENT_DATA_KEY,
                     ) ?: return@SystemBroadcastReceiver
 
                 loopEvents += event.frames.map { PollingLoopEvent(it, -1, event.at) }
@@ -268,7 +268,7 @@ class MainActivity : ComponentActivity() {
                             "Loop wrapped" +
                                 " from ${notWrapped.size} ${
                                         mapPollingLoopEventsToString(
-                                            notWrapped
+                                            notWrapped,
                                         )
                                     }" +
                                 " to ${wrapped.size} ${mapPollingLoopEventsToString(wrapped)}",
@@ -333,7 +333,7 @@ class MainActivity : ComponentActivity() {
                                             imageVector = Icons.Outlined.Share,
                                             contentDescription =
                                                 appContext.getString(
-                                                    R.string.export_share_content_description
+                                                    R.string.export_share_content_description,
                                                 ),
                                         )
                                     }
@@ -345,8 +345,8 @@ class MainActivity : ComponentActivity() {
                                             text = {
                                                 Text(
                                                     appContext.getString(
-                                                        R.string.export_share_text_option
-                                                    )
+                                                        R.string.export_share_text_option,
+                                                    ),
                                                 )
                                             },
                                             onClick = { sharePollingData(ExportShareMode.TEXT) },
@@ -361,8 +361,8 @@ class MainActivity : ComponentActivity() {
                                             text = {
                                                 Text(
                                                     appContext.getString(
-                                                        R.string.export_share_file_option
-                                                    )
+                                                        R.string.export_share_file_option,
+                                                    ),
                                                 )
                                             },
                                             onClick = { sharePollingData(ExportShareMode.FILE) },
@@ -468,7 +468,7 @@ class MainActivity : ComponentActivity() {
                                                 {
                                                     "${loopEvents.getOrNull(it)?.at}:${
                                                     loopEvents.getOrNull(
-                                                        it
+                                                        it,
                                                     )?.timestamp
                                                 }:${it}"
                                                 },
@@ -484,7 +484,7 @@ class MainActivity : ComponentActivity() {
                                                 {
                                                     "${loopEvents.getOrNull(it)?.at}:${
                                                     loopEvents.getOrNull(
-                                                        it
+                                                        it,
                                                     )?.timestamp
                                                 }:${it}"
                                                 },
@@ -551,10 +551,10 @@ class MainActivity : ComponentActivity() {
                                             "Observe mode " +
                                                 (if (!enabled) "enabled" else "disabled") +
                                                 " " +
-                                                (if (success) "successfully" else "unsuccessfully")
+                                                (if (success) "successfully" else "unsuccessfully"),
                                         )
                                     }
-                                }
+                                },
                             ) {
                                 Text("Toggle Observe Mode")
                             }
@@ -661,7 +661,7 @@ fun PollingLoopItem(loop: Loop) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
-            text = mapDeltaToTimeText(loop.startDelta)
+            text = mapDeltaToTimeText(loop.startDelta),
             // fontSize = 12.sp
         )
 
@@ -686,7 +686,7 @@ fun PollingLoopItem(loop: Loop) {
                     PollingEventItem(event = event, display = "delta")
                 }
                 Text(
-                    text = mapDeltaToTimeText(loop.endDelta)
+                    text = mapDeltaToTimeText(loop.endDelta),
                     // fontSize = 12.sp
                 )
             }
@@ -716,7 +716,7 @@ fun PollingEventItem(event: PollingLoopEvent, display: String = "delta") {
                 containerColor =
                     MaterialTheme.colorScheme.surfaceVariant
                         .copy(alpha = 0.8f)
-                        .compositeOver(color.copy(alpha = 0.2f))
+                        .compositeOver(color.copy(alpha = 0.2f)),
             ),
         elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
         modifier =

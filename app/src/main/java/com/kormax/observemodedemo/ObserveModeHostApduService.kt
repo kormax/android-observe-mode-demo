@@ -26,7 +26,7 @@ class ObserveModeHostApduService : HostApduService() {
                         SystemClock.elapsedRealtimeNanos(),
                     ),
                 )
-            }
+            },
         )
     }
 

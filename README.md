@@ -1,9 +1,8 @@
 # Android Observe Mode Demo
 
 <p float="left">
+  <img src="./assets/SCREENSHOT.LOOP.webp" alt="![Screenshot with detected polling loop displayed]" width=200px>
   <img src="./assets/SCREENSHOT.HISTORY.webp" alt="![Screenshot with history of polling events displayed]" width=200px>
-  <img src="./assets/SCREENSHOT.LOOP.webp" alt="![Screenshot with polling loop of an iPhone displayed]" width=200px>
-  <img src="./assets/SCREENSHOT.LOOP.DELTA.webp" alt="![Screenshot with polling loop of an HID reader displayed]" width=200px>
 </p>
 
 
@@ -48,7 +47,7 @@ _Note: This list is not exhaustive. Devices that share the listed NFC chips, or 
 
 # Potential improvements
 
-* Add the ability to parse and display additional polling-frame details (WIP):
+* Add the ability to display additional polling-frame details:
   * Type B:
     * REQB/WUPB:
       * Timeslot count;
@@ -60,12 +59,7 @@ _Note: This list is not exhaustive. Devices that share the listed NFC chips, or 
   * Type U:
     * ECP:
       * Configuration parameters;
-* Improve overall code quality:
-  * Refactor project structure and break up modules;
-  * Optimize code;
-* Improve interaction with the NFC service:
-  * Refresh current NFC configuration state not only upon resume or start;
-  * Dynamically update list of encountered errors, info about the current state.
+* Optimize code;
 * Improve polling loop pattern detection stability and performance. Detection currently requires two full loops, the algorithm is naive, and unusual loops still cause edge cases.
 * Leverage the detected polling loop patterns to classify or detect specific readers based on that information;
 

@@ -4,7 +4,9 @@ import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Intent
 import android.nfc.NfcAdapter
-import android.nfc.NfcAdapter.FLAG_LISTEN_KEEP
+import android.nfc.NfcAdapter.FLAG_LISTEN_NFC_PASSIVE_A
+import android.nfc.NfcAdapter.FLAG_LISTEN_NFC_PASSIVE_B
+import android.nfc.NfcAdapter.FLAG_LISTEN_NFC_PASSIVE_F
 import android.nfc.NfcAdapter.FLAG_READER_DISABLE
 import android.nfc.cardemulation.CardEmulation
 import android.nfc.cardemulation.CardEmulation.CATEGORY_PAYMENT
@@ -98,6 +100,13 @@ class MainActivity : ComponentActivity() {
     private val nfcConfigurationMutex = Mutex()
     private val observeModeRetryDuration = 1.seconds
     private val aids = listOf("A0C0FFEEC0FFEE")
+    private val listenTechnologies =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+            // Observe Mode does not silence NFC-F on Android 16 and newer.
+            FLAG_LISTEN_NFC_PASSIVE_A or FLAG_LISTEN_NFC_PASSIVE_B
+        } else {
+            FLAG_LISTEN_NFC_PASSIVE_A or FLAG_LISTEN_NFC_PASSIVE_B or FLAG_LISTEN_NFC_PASSIVE_F
+        }
     private var discoveryTechnologyConfigured = false
     private val component =
         ComponentName(
@@ -730,7 +739,7 @@ class MainActivity : ComponentActivity() {
                     nfcAdapter.setDiscoveryTechnology(
                         this@MainActivity,
                         FLAG_READER_DISABLE,
-                        FLAG_LISTEN_KEEP,
+                        listenTechnologies,
                     )
                     discoveryTechnologyConfigured = true
                 } catch (_: Exception) {
